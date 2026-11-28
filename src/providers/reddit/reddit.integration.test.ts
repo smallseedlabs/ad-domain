@@ -69,6 +69,7 @@ describe.skipIf(!realPostgresUrl())('Reddit adapter + Postgres [real-pg] [inject
         },
       },
       { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID } } },
+      { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID } } },
       { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
       { status: 201, body: { data: { id: 'cmp_pg', ad_account_id: ACCOUNT } } },
       { status: 201, body: { data: { id: 'grp_pg' } } },

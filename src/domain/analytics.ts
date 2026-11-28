@@ -266,7 +266,7 @@ async function executeOnce(
       ok: true,
       data: {
         probaCampaignId: campaign.probaCampaignId,
-        platform: 'reddit',
+        platform: campaign.platform,
         ingested,
         quarantined,
         pages: outcome.pages,
@@ -330,7 +330,7 @@ async function executeOnce(
         campaignId: campaign.probaCampaignId,
         clock: deps.clock,
         details: {
-          platform: 'reddit',
+          platform: campaign.platform,
           periodStart: request.periodStart,
           periodEnd: request.periodEnd,
           observationCount: ingested,

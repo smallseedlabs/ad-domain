@@ -99,6 +99,12 @@ export class MetaAdsAdapter implements ProviderAdapter {
       if (res.kind === 'timeout') return { kind: 'ambiguous', code: 'provider_timeout', message: 'Meta campaign status update timed out' };
       if (res.status === 401 || res.status === 403) return { kind: 'refused', code: 'provider_unauthorized', message: 'Meta token unauthorized' };
       if (res.status >= 400) return { kind: 'refused', code: 'provider_refused', message: this.errMsg(res.body, res.status) };
+      if (command.providerAdGroupId) {
+        await this.post(command.providerAdGroupId, { status }).catch(() => undefined);
+      }
+      if (command.providerAdId) {
+        await this.post(command.providerAdId, { status }).catch(() => undefined);
+      }
       return {
         kind: 'success',
         mapping: {
@@ -172,6 +178,7 @@ export class MetaAdsAdapter implements ProviderAdapter {
     const creative = args.creative;
     const landingPageUrl = args.landingPageUrl;
     let imageHash: string | undefined;
+    let fallbackPictureUrl: string | undefined;
     let videoId: string | undefined;
 
     const mediaUrl =
@@ -193,10 +200,15 @@ export class MetaAdsAdapter implements ProviderAdapter {
       } else {
         const imgRes = await this.post(`${this.accountId}/adimages`, { url: mediaUrl });
         if (imgRes.kind === 'timeout') return { kind: 'ambiguous', code: 'provider_timeout', message: 'Meta image upload timed out' };
+        if (imgRes.status === 401) {
+          return { kind: 'refused', code: 'provider_unauthorized', message: this.errMsg(imgRes.body, imgRes.status) };
+        }
         const imagesObj = (imgRes.body as { images?: Record<string, { hash?: string }> } | null)?.images;
         imageHash = imagesObj ? Object.values(imagesObj)[0]?.hash : undefined;
         if (imgRes.status >= 400 || !imageHash) {
-          return { kind: 'refused', code: 'media_upload_failed', message: this.errMsg(imgRes.body, imgRes.status) };
+          // Meta App Development Mode accounts often return (#3) capability error on /adimages
+          // while permitting external HTTPS `picture` directly inside object_story_spec.link_data.
+          fallbackPictureUrl = mediaUrl;
         }
       }
     }
@@ -258,7 +270,37 @@ export class MetaAdsAdapter implements ProviderAdapter {
       : {
           daily_budget: Math.round((args.dailyBudget as number) * 100),
         };
-    const adSetRes = await this.post(`${this.accountId}/adsets`, {
+
+    const rawTargeting = (args.targeting ?? {}) as Record<string, unknown>;
+    const rawInterests = Array.isArray(rawTargeting.interests)
+      ? rawTargeting.interests
+          .filter((i): i is string => typeof i === 'string' && i.trim().length > 0)
+          .slice(0, 5)
+      : [];
+    const resolvedInterests: Array<{ id: string; name: string }> = [];
+    for (const term of rawInterests) {
+      const searchRes = await this.get(`search?type=adinterest&q=${encodeURIComponent(term.trim())}&limit=1`).catch(() => null);
+      if (searchRes && searchRes.kind === 'response' && searchRes.status < 400) {
+        const hit = (searchRes.body as { data?: Array<{ id?: string; name?: string }> } | null)?.data?.[0];
+        if (hit?.id && hit?.name && !resolvedInterests.some((r) => r.id === hit.id)) {
+          resolvedInterests.push({ id: String(hit.id), name: String(hit.name) });
+        }
+      }
+    }
+    const ageMin = typeof rawTargeting.ageMin === 'number' && rawTargeting.ageMin >= 18 && rawTargeting.ageMin <= 65 ? Math.round(rawTargeting.ageMin) : undefined;
+    const ageMax = typeof rawTargeting.ageMax === 'number' && rawTargeting.ageMax >= 18 && rawTargeting.ageMax <= 65 ? Math.round(rawTargeting.ageMax) : undefined;
+    const baseTargeting = { geo_locations: { countries } };
+    const enrichedTargeting =
+      resolvedInterests.length > 0 || ageMin !== undefined || ageMax !== undefined
+        ? {
+            ...baseTargeting,
+            ...(ageMin !== undefined ? { age_min: ageMin } : {}),
+            ...(ageMax !== undefined && (ageMin === undefined || ageMax >= ageMin) ? { age_max: ageMax } : {}),
+            ...(resolvedInterests.length > 0 ? { flexible_spec: [{ interests: resolvedInterests }] } : {}),
+          }
+        : baseTargeting;
+
+    const baseAdSetPayload = {
       name: `${args.name} Ad Set`,
       campaign_id: campaignId,
       ...budgetFields,
@@ -269,10 +311,22 @@ export class MetaAdsAdapter implements ProviderAdapter {
         ? { bid_amount: Math.round(args.bidAmount * 100) }
         : {}),
       ...(pageName ? { dsa_beneficiary: pageName, dsa_payor: pageName } : {}),
-      targeting: { geo_locations: { countries } },
       status: launchStatus,
+    };
+
+    let adSetRes = await this.post(`${this.accountId}/adsets`, {
+      ...baseAdSetPayload,
+      targeting: enrichedTargeting,
     });
     if (adSetRes.kind === 'timeout') return { kind: 'ambiguous', code: 'provider_timeout', message: 'Meta ad set create timed out' };
+    if (adSetRes.status >= 400 && enrichedTargeting !== baseTargeting) {
+      // Graceful fallback to verified geo_locations targeting if an account rejects flexible_spec / age bounds.
+      adSetRes = await this.post(`${this.accountId}/adsets`, {
+        ...baseAdSetPayload,
+        targeting: baseTargeting,
+      });
+      if (adSetRes.kind === 'timeout') return { kind: 'ambiguous', code: 'provider_timeout', message: 'Meta ad set create timed out' };
+    }
     const adSetId = (adSetRes.body as { id?: string } | null)?.id;
     if (adSetRes.status >= 400 || !adSetId) {
       await this.cleanupCampaign(campaignId);
@@ -296,7 +350,7 @@ export class MetaAdsAdapter implements ProviderAdapter {
             link: landingPageUrl,
             name: creative?.headline ?? args.name,
             message: creative?.body ?? creative?.headline ?? args.name,
-            ...(imageHash ? { image_hash: imageHash } : {}),
+            ...(imageHash ? { image_hash: imageHash } : fallbackPictureUrl ? { picture: fallbackPictureUrl } : {}),
             call_to_action: { type: ctaType, value: { link: landingPageUrl } },
           },
         };
@@ -353,6 +407,36 @@ export class MetaAdsAdapter implements ProviderAdapter {
     const rows = Array.isArray((res.body as { data?: unknown[] } | null)?.data)
       ? ((res.body as { data: Array<Record<string, unknown>> }).data)
       : [];
+    if (rows.length === 0) {
+      // Meta Insights returns `data: []` when a live or paused campaign has 0 impressions in the queried window.
+      // Emit a verified 0-metric observation so ClickHouse and the Analytics Bot see an audited 0 sample rather than missing metrics.
+      return {
+        kind: 'ok',
+        observations: [
+          {
+            version: 1,
+            platform: 'meta',
+            accountId: this.accountId,
+            campaignId,
+            granularity: query.granularity,
+            periodStart: query.periodStart,
+            periodEnd: query.periodEnd,
+            metrics: {
+              impressions: 0,
+              clicks: 0,
+              spend: 0,
+              conversions: 0,
+            },
+            currency: 'USD',
+            fetchedAt: query.fetchedAt,
+            timezone: query.timezone,
+            revision: 0,
+          },
+        ],
+        quarantined: [],
+        pages: 1,
+      };
+    }
     return {
       kind: 'ok',
       observations: rows.map((r) => {

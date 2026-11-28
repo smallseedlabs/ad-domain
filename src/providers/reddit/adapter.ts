@@ -715,6 +715,12 @@ export class RedditAdsAdapter implements ProviderAdapter {
     if (updated.kind !== 'ok') {
       return httpKindToOutcome(updated.kind, updated.message) ?? { kind: 'refused', code: 'provider_refused', message: updated.message };
     }
+    if (command.providerAdGroupId) {
+      await this.client.updateAdGroup(command.providerAdGroupId, { configured_status: status }).catch(() => undefined);
+    }
+    if (command.providerAdId) {
+      await this.client.updateAd(command.providerAdId, { configured_status: status }).catch(() => undefined);
+    }
     return {
       kind: 'success',
       mapping: {

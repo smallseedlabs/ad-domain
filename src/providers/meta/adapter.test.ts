@@ -255,4 +255,86 @@ describe('MetaAdsAdapter', () => {
     expect(adSetBody.targeting).toEqual({ geo_locations: { countries: ['GB'] } });
     expect(JSON.parse(http.calls[5]!.body ?? '{}').status).toBe('PAUSED');
   });
+
+  it('falls back to link_data.picture when /adimages lacks capability (#3) and resolves interest targeting + full resume', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { data: [{ id: 'page_1', name: 'SmallSeed' }] } },
+      { status: 400, body: { error: { code: 3, message: '(#3) Application does not have the capability to make this API call.' } } },
+      { status: 200, body: { id: 'meta_cmp_dev' } },
+      { status: 200, body: { data: [{ id: '6003139266461', name: 'SaaS' }] } },
+      { status: 200, body: { id: 'meta_set_dev' } },
+      { status: 200, body: { id: 'meta_cr_dev' } },
+      { status: 200, body: { id: 'meta_ad_dev' } },
+      { status: 200, body: { success: true } },
+      { status: 200, body: { success: true } },
+      { status: 200, body: { success: true } },
+      { status: 200, body: { data: [] } },
+    ]);
+    const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http);
+    const launch = await adapter.mutate(
+      createCommand({
+        args: {
+          verb: 'ads.create_campaign',
+          name: 'Cell 1 — SaaS Founders',
+          landingPageUrl: 'https://smallseedlabs.co.uk/',
+          dailyBudget: 8,
+          currency: 'GBP',
+          platform: 'meta',
+          targeting: { geolocations: ['GB'], interests: ['SaaS'], ageMin: 24, ageMax: 55 } as never,
+          creative: {
+            type: 'IMAGE',
+            headline: 'Automate enterprise ops',
+            body: 'Applied AI workflows.',
+            mediaUrl: 'https://smallseedlabs.co.uk/hero.png',
+          },
+        },
+      })
+    );
+    expect(launch.kind).toBe('success');
+    const adSetReq = JSON.parse(http.calls[5]!.body ?? '{}');
+    expect(adSetReq.targeting).toEqual({
+      geo_locations: { countries: ['GB'] },
+      age_min: 24,
+      age_max: 55,
+      flexible_spec: [{ interests: [{ id: '6003139266461', name: 'SaaS' }] }],
+    });
+    const crReq = JSON.parse(http.calls[6]!.body ?? '{}');
+    expect(crReq.object_story_spec.link_data.picture).toBe('https://smallseedlabs.co.uk/hero.png');
+    expect(crReq.object_story_spec.link_data.image_hash).toBeUndefined();
+
+    const resume = await adapter.mutate({
+      workspaceId: 'ws_1',
+      userId: 'u_1',
+      verb: 'ads.resume_campaign',
+      platform: 'meta',
+      probaCampaignId: 'pc_meta_1',
+      providerCampaignId: 'meta_cmp_dev',
+      providerAdGroupId: 'meta_set_dev',
+      providerAdId: 'meta_ad_dev',
+      args: { verb: 'ads.resume_campaign', probaCampaignId: 'pc_meta_1' },
+    });
+    expect(resume.kind).toBe('success');
+    expect(JSON.parse(http.calls[8]!.body ?? '{}')).toEqual({ status: 'ACTIVE' });
+    expect(JSON.parse(http.calls[9]!.body ?? '{}')).toEqual({ status: 'ACTIVE' });
+    expect(JSON.parse(http.calls[10]!.body ?? '{}')).toEqual({ status: 'ACTIVE' });
+
+    const zeroMetrics = await adapter.fetchCampaignMetrics({
+      workspaceId: 'ws_1',
+      userId: 'u_1',
+      probaCampaignId: 'pc_meta_1',
+      providerAccountId: 'act_123',
+      providerCampaignId: 'meta_cmp_dev',
+      periodStart: '2026-11-28T00:00:00.000Z',
+      periodEnd: '2026-11-28T11:00:00.000Z',
+      granularity: 'day',
+      timezone: 'UTC',
+      fetchedAt: '2026-11-28T11:05:00.000Z',
+      reportMaxPages: 1,
+    });
+    expect(zeroMetrics).toMatchObject({
+      kind: 'ok',
+      observations: [{ platform: 'meta', metrics: { impressions: 0, clicks: 0, spend: 0, conversions: 0 } }],
+    });
+  });
 });
