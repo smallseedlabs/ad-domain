@@ -2,7 +2,8 @@ import type { AdPlatform } from '../../types/http.js';
 import type { AdsBillingClaim } from '../../types/preflight.js';
 import { HttpTimeoutError, type HttpTransport } from '../http.js';
 import type { MetricsFetchOutcome, MetricsFetchQuery } from '../metrics.js';
-import type { ProviderAdapter, ProviderCommand, ProviderOutcome } from '../port.js';
+import type { ProviderAdapter, ProviderCommand, ProviderOutcome, TargetingResolution } from '../port.js';
+import { META_LANGUAGE_NAMES, type AdsTargeting } from '../../domain/targeting.js';
 import { resolveMetaObjective } from '../../domain/objectives.js';
 
 /**
@@ -43,6 +44,62 @@ export class MetaAdsAdapter implements ProviderAdapter {
     this.apiBase = (config.apiBaseUrl || META_GRAPH_API_BASE).replace(/\/+$/, '');
     this.timeoutMs = config.timeoutMs ?? 15_000;
     this.accountId = normAccountId(config.adAccountId);
+  }
+
+  /**
+   * Read-only. Builds the exact ad set targeting a create sends: every requested country, interest,
+   * language and age bound must map onto Meta, or the whole request is refused. Nothing is dropped.
+   */
+  async resolveTargeting(_workspaceId: string, targeting: AdsTargeting | undefined): Promise<TargetingResolution> {
+    const t = targeting ?? {};
+    const countries = (t.geolocations ?? []).map((g) => g.trim().toUpperCase());
+    if (countries.length === 0 || countries.some((c) => !/^[A-Z]{2}$/.test(c))) {
+      return {
+        ok: false,
+        code: 'missing_targeting',
+        message: 'targeting.geolocations with ISO-2 country codes is required for Meta; no default geo targeting is applied.',
+      };
+    }
+    const out: Record<string, unknown> = { geo_locations: { countries } };
+    if (t.ageMin !== undefined) out.age_min = t.ageMin;
+    if (t.ageMax !== undefined) out.age_max = t.ageMax;
+    if (t.gender) out.genders = [t.gender === 'MALE' ? 1 : 2];
+    const interests: Array<{ id: string; name: string }> = [];
+    for (const term of t.interests ?? []) {
+      const q = term.trim();
+      const res = await this.get(`search?type=adinterest&q=${encodeURIComponent(q)}&limit=5`);
+      if (res.kind === 'timeout') return { ok: false, code: 'provider_unavailable', message: 'Meta interest search timed out' };
+      if (res.status >= 400) return { ok: false, code: 'provider_unavailable', message: this.errMsg(res.body, res.status) };
+      const hits = ((res.body as { data?: Array<{ id?: unknown; name?: unknown }> } | null)?.data ?? []).filter(
+        (h): h is { id: string | number; name: string } => (typeof h.id === 'string' || typeof h.id === 'number') && typeof h.name === 'string'
+      );
+      const hit = hits.find((h) => h.name.toLowerCase() === q.toLowerCase()) ?? hits[0];
+      if (!hit) {
+        return {
+          ok: false,
+          code: 'targeting_unresolved',
+          message: `Meta has no interest matching "${q}". Use a Meta interest name or remove it; Ads never drops approved targeting.`,
+        };
+      }
+      if (!interests.some((i) => i.id === String(hit.id))) interests.push({ id: String(hit.id), name: hit.name });
+    }
+    if (interests.length > 0) out.flexible_spec = [{ interests }];
+    const locales: number[] = [];
+    for (const code of t.languages ?? []) {
+      const name = META_LANGUAGE_NAMES[code];
+      const res = await this.get(`search?type=adlocale&q=${encodeURIComponent(name)}&limit=25`);
+      if (res.kind === 'timeout') return { ok: false, code: 'provider_unavailable', message: 'Meta locale search timed out' };
+      if (res.status >= 400) return { ok: false, code: 'provider_unavailable', message: this.errMsg(res.body, res.status) };
+      const keys = ((res.body as { data?: Array<{ key?: unknown; name?: unknown }> } | null)?.data ?? [])
+        .filter((h) => typeof h.key === 'number' && typeof h.name === 'string' && (h.name as string).toLowerCase().startsWith(name.toLowerCase()))
+        .map((h) => h.key as number);
+      if (keys.length === 0) {
+        return { ok: false, code: 'targeting_unresolved', message: `Meta has no locale for language ${code} (${name}).` };
+      }
+      for (const k of keys) if (!locales.includes(k)) locales.push(k);
+    }
+    if (locales.length > 0) out.locales = locales;
+    return { ok: true, providerTargeting: out };
   }
 
   async connectionState(_workspaceId: string, _platform?: AdPlatform) {
@@ -180,6 +237,12 @@ export class MetaAdsAdapter implements ProviderAdapter {
       return { kind: 'refused', code: 'missing_page', message: 'No Facebook Page found for this Meta connection' };
     }
 
+    // Resolve targeting before any write, so an unmappable request never leaves provider objects behind.
+    const resolvedTargeting = await this.resolveTargeting(command.workspaceId, args.targeting);
+    if (!resolvedTargeting.ok) {
+      return { kind: 'refused', code: resolvedTargeting.code, message: resolvedTargeting.message };
+    }
+
     const creative = args.creative;
     const landingPageUrl = args.landingPageUrl;
     let imageHash: string | undefined;
@@ -234,17 +297,6 @@ export class MetaAdsAdapter implements ProviderAdapter {
       };
     }
 
-    const countries = (args.targeting?.geolocations ?? [])
-      .map((g) => g.trim().toUpperCase())
-      .filter((g) => /^[A-Z]{2}$/.test(g));
-    if (countries.length === 0) {
-      return {
-        kind: 'refused',
-        code: 'missing_targeting',
-        message: 'targeting.geolocations with at least one ISO-2 country code is required for Meta campaign launch; no default geo targeting is applied.',
-      };
-    }
-
     // G1: always create PAUSED with lifetime_budget + end_time. Activation only via ads.resume_campaign.
     const launchStatus = 'PAUSED' as const;
     if (!hasLifetimeBudget || !args.schedule?.endTime) {
@@ -278,35 +330,6 @@ export class MetaAdsAdapter implements ProviderAdapter {
       end_time: args.schedule.endTime,
     };
 
-    const rawTargeting = (args.targeting ?? {}) as Record<string, unknown>;
-    const rawInterests = Array.isArray(rawTargeting.interests)
-      ? rawTargeting.interests
-          .filter((i): i is string => typeof i === 'string' && i.trim().length > 0)
-          .slice(0, 5)
-      : [];
-    const resolvedInterests: Array<{ id: string; name: string }> = [];
-    for (const term of rawInterests) {
-      const searchRes = await this.get(`search?type=adinterest&q=${encodeURIComponent(term.trim())}&limit=1`).catch(() => null);
-      if (searchRes && searchRes.kind === 'response' && searchRes.status < 400) {
-        const hit = (searchRes.body as { data?: Array<{ id?: string; name?: string }> } | null)?.data?.[0];
-        if (hit?.id && hit?.name && !resolvedInterests.some((r) => r.id === hit.id)) {
-          resolvedInterests.push({ id: String(hit.id), name: String(hit.name) });
-        }
-      }
-    }
-    const ageMin = typeof rawTargeting.ageMin === 'number' && rawTargeting.ageMin >= 18 && rawTargeting.ageMin <= 65 ? Math.round(rawTargeting.ageMin) : undefined;
-    const ageMax = typeof rawTargeting.ageMax === 'number' && rawTargeting.ageMax >= 18 && rawTargeting.ageMax <= 65 ? Math.round(rawTargeting.ageMax) : undefined;
-    const baseTargeting = { geo_locations: { countries } };
-    const enrichedTargeting =
-      resolvedInterests.length > 0 || ageMin !== undefined || ageMax !== undefined
-        ? {
-            ...baseTargeting,
-            ...(ageMin !== undefined ? { age_min: ageMin } : {}),
-            ...(ageMax !== undefined && (ageMin === undefined || ageMax >= ageMin) ? { age_max: ageMax } : {}),
-            ...(resolvedInterests.length > 0 ? { flexible_spec: [{ interests: resolvedInterests }] } : {}),
-          }
-        : baseTargeting;
-
     const baseAdSetPayload = {
       name: `${args.name} Ad Set`,
       campaign_id: campaignId,
@@ -321,19 +344,11 @@ export class MetaAdsAdapter implements ProviderAdapter {
       status: launchStatus,
     };
 
-    let adSetRes = await this.post(`${this.accountId}/adsets`, {
+    const adSetRes = await this.post(`${this.accountId}/adsets`, {
       ...baseAdSetPayload,
-      targeting: enrichedTargeting,
+      targeting: resolvedTargeting.providerTargeting,
     });
     if (adSetRes.kind === 'timeout') return { kind: 'ambiguous', code: 'provider_timeout', message: 'Meta ad set create timed out' };
-    if (adSetRes.status >= 400 && enrichedTargeting !== baseTargeting) {
-      // Graceful fallback to verified geo_locations targeting if an account rejects flexible_spec / age bounds.
-      adSetRes = await this.post(`${this.accountId}/adsets`, {
-        ...baseAdSetPayload,
-        targeting: baseTargeting,
-      });
-      if (adSetRes.kind === 'timeout') return { kind: 'ambiguous', code: 'provider_timeout', message: 'Meta ad set create timed out' };
-    }
     const adSetId = (adSetRes.body as { id?: string } | null)?.id;
     if (adSetRes.status >= 400 || !adSetId) {
       await this.cleanupCampaign(campaignId);
@@ -397,6 +412,7 @@ export class MetaAdsAdapter implements ProviderAdapter {
         launchKind: 'deliverable_ad',
         deliverableAd: true,
         clickUrlPushed: true,
+        providerStatus: launchStatus,
       },
     };
   }

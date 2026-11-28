@@ -2,7 +2,8 @@ import type { AdPlatform } from '../types/http.js';
 import type { AdsBillingClaim } from '../types/preflight.js';
 import type { HttpTransport } from './http.js';
 import type { MetricsFetchOutcome, MetricsFetchQuery } from './metrics.js';
-import type { ProviderAdapter, ProviderCommand, ProviderOutcome } from './port.js';
+import type { ProviderAdapter, ProviderCommand, ProviderOutcome, TargetingResolution } from './port.js';
+import type { AdsTargeting } from '../domain/targeting.js';
 import { UnconfiguredProvider } from './unconfigured.js';
 
 /**
@@ -42,6 +43,13 @@ export class CompositeProviderAdapter implements ProviderAdapter {
       (query as MetricsFetchQuery & { platform?: AdPlatform }).platform ??
       (query.providerAccountId.startsWith('act_') ? 'meta' : 'reddit');
     return this.pick(inferredPlatform).fetchCampaignMetrics(query);
+  }
+
+  async resolveTargetingFor(workspaceId: string, platform: AdPlatform, targeting: AdsTargeting | undefined): Promise<TargetingResolution> {
+    const adapter = this.adapters[platform];
+    if (!adapter) return { ok: false, code: 'provider_unconfigured', message: `${platform} is not connected; targeting cannot be checked` };
+    if (!adapter.resolveTargeting) return { ok: true, providerTargeting: {} };
+    return adapter.resolveTargeting(workspaceId, targeting);
   }
 
   syncAccountMapping(workspaceId: string, platform?: AdPlatform) {
