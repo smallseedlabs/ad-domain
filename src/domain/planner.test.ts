@@ -28,9 +28,9 @@ const scenariosPath = join(
 );
 const scenarios = JSON.parse(readFileSync(scenariosPath, 'utf8')) as GoldenScenario[];
 
-describe('H2-01 deterministic campaign planner (12 golden scenarios)', () => {
-  it('contains all 12 golden scenarios', () => {
-    expect(scenarios).toHaveLength(12);
+describe('H2-01 deterministic campaign planner (13 golden scenarios)', () => {
+  it('contains all 13 golden scenarios', () => {
+    expect(scenarios).toHaveLength(13);
   });
 
   for (const scenario of scenarios) {
