@@ -2,7 +2,7 @@ import type { AdPlatform } from '../types/http.js';
 import type { AdsBillingClaim } from '../types/preflight.js';
 import type { HttpTransport } from './http.js';
 import type { MetricsFetchOutcome, MetricsFetchQuery } from './metrics.js';
-import type { ProviderAdapter, ProviderCommand, ProviderOutcome, TargetingResolution } from './port.js';
+import type { PlatformMinimumsOutcome, ProviderAdapter, ProviderCommand, ProviderOutcome, TargetingResolution } from './port.js';
 import type { AdsTargeting } from '../domain/targeting.js';
 import { UnconfiguredProvider } from './unconfigured.js';
 
@@ -50,6 +50,15 @@ export class CompositeProviderAdapter implements ProviderAdapter {
     if (!adapter) return { ok: false, code: 'provider_unconfigured', message: `${platform} is not connected; targeting cannot be checked` };
     if (!adapter.resolveTargeting) return { ok: true, providerTargeting: {} };
     return adapter.resolveTargeting(workspaceId, targeting);
+  }
+
+  async platformMinimumsFor(workspaceId: string, platform: AdPlatform): Promise<PlatformMinimumsOutcome> {
+    const adapter = this.adapters[platform];
+    if (!adapter) return { ok: false, platform, code: 'provider_unconfigured', message: `${platform} is not connected; its minimums cannot be read` };
+    if (!adapter.platformMinimums) {
+      return { ok: false, platform, code: 'not_exposed_by_platform_api', message: `${platform} exposes no minimum-budget endpoint in the API Proba uses; look the minimum up from a dated, cited source instead` };
+    }
+    return adapter.platformMinimums(workspaceId, platform);
   }
 
   syncAccountMapping(workspaceId: string, platform?: AdPlatform) {

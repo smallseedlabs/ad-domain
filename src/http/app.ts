@@ -16,6 +16,7 @@ import type { AuditPublisher } from '../ports/audit-publisher.js';
 import { ADS_SERVICE_NAME } from '../types/config.js';
 import { campaignActionRequestSchema, campaignValidateRequestSchema, metricsFetchRequestSchema, preflightRequestSchema, type AdsDomainResult } from '../types/http.js';
 import { validateCampaign } from '../domain/validate.js';
+import { readPlatformMinimums } from '../domain/platform-minimums.js';
 import { executeCampaignAction, type ExecuteDeps } from '../domain/execute.js';
 import { executeMetricsFetch } from '../domain/analytics.js';
 import { buildPreflightReport } from '../domain/preflight.js';
@@ -146,6 +147,32 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     bindTrace(request, parsed.data.workspaceId, parsed.data.goalId);
     const result = await validateCampaign(deps.provider, parsed.data);
     return reply.status(result.ok ? 200 : 422).send(result.ok ? result : errorBody(result.code, result.message));
+  });
+
+  // Read-only: the minimum budgets the platform itself reports for the connected account. No writes, no ledger.
+  const platformMinimumsBodySchema = z.object({
+    workspaceId: z.string().min(1).max(128),
+    userId: z.string().min(1).max(128).optional(),
+    goalId: z.string().uuid().optional(),
+    platform: z.enum(['meta', 'reddit']),
+  });
+  app.post('/v1/platform-minimums', async (request, reply) => {
+    const callerOrReply = await authenticate(deps, request, reply);
+    if (!('issuer' in callerOrReply)) return callerOrReply;
+    const caller = callerOrReply;
+    if (!limiter.allow(`${caller.issuer}\n${caller.subject}`)) {
+      return reply.status(429).send(errorBody('rate_limited', 'caller exceeded the request rate limit'));
+    }
+    const parsed = platformMinimumsBodySchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send(errorBody('invalid_request', parsed.error.issues[0]?.message ?? 'invalid request'));
+    }
+    if (caller.workspaceId && caller.workspaceId !== parsed.data.workspaceId) {
+      return deny(deps, request, reply, 403, 'workspace_mismatch', 'workspace in the body does not match the caller identity', parsed.data.workspaceId);
+    }
+    bindTrace(request, parsed.data.workspaceId, parsed.data.goalId);
+    const result = await readPlatformMinimums(deps.provider, parsed.data.workspaceId, parsed.data.platform);
+    return reply.status(200).send(result);
   });
 
   app.post('/v1/campaign-actions', async (request, reply) => {
