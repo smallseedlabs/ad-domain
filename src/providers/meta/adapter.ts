@@ -5,7 +5,12 @@ import type { MetricsFetchOutcome, MetricsFetchQuery } from '../metrics.js';
 import type { ProviderAdapter, ProviderCommand, ProviderOutcome } from '../port.js';
 import { resolveMetaObjective } from '../../domain/objectives.js';
 
-export const META_GRAPH_API_BASE = 'https://graph.facebook.com/v21.0';
+/**
+ * Marketing API v21.0 expired on 9 Sep 2025 and v24.0 on 10 Nov 2026; Meta refuses ads calls on an
+ * expired version. v26.0 (released 29 Jul 2026) has no expiry date yet. Source:
+ * https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog/versions
+ */
+export const META_GRAPH_API_BASE = 'https://graph.facebook.com/v26.0';
 
 export interface MetaAdapterConfig {
   accessToken: string;
@@ -20,7 +25,7 @@ function normAccountId(id: string): string {
 }
 
 /**
- * Meta Marketing API v21.0 adapter behind `ProviderAdapter`.
+ * Meta Marketing API v26.0 adapter behind `ProviderAdapter`.
  * Supports IMAGE and VIDEO creatives, full campaign -> adset -> adcreative -> ad launch,
  * budget updates, pause/resume, billing preflight, and Insights metrics pulls.
  */
