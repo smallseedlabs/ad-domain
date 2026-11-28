@@ -5,6 +5,7 @@ import { ScriptedHttpTransport } from '../providers/scripted-http.js';
 import type { ProviderCommand } from '../providers/port.js';
 import { assertTargetingSupported, parseAdsTargeting, TARGETING_FIELDS_BY_PLATFORM } from './targeting.js';
 import { validateCampaign } from './validate.js';
+import { parseVerbArgs } from './verbs.js';
 import { FakeProvider } from '../providers/fake.js';
 
 const createArgs = (targeting: Record<string, unknown>, platform = 'meta') => ({
@@ -125,5 +126,18 @@ describe('targeting contract: approved targeting is applied exactly or refused',
     expect(await validateCampaign(provider, { workspaceId: 'ws', args: createArgs({ geolocations: ['GB'], ageMin: 18, cellHypothesis: 'x' }) })).toMatchObject({ ok: false });
     expect(await validateCampaign(provider, { workspaceId: 'ws', args: createArgs({ geolocations: ['GB'], ageMin: 18 }, 'reddit') })).toMatchObject({ ok: false });
     expect(await validateCampaign(provider, { workspaceId: 'ws', platform: 'meta', targeting: { geolocations: ['GB'], ageMin: 18, ageMax: 44, languages: ['EN'] } })).toMatchObject({ ok: true, platform: 'meta' });
+  });
+
+  it('validate accepts a valid create exactly as the brain proposes it, before the gateway attaches the research binding', async () => {
+    const provider = new FakeProvider();
+    // What the gateway sends pre-approval: no researchAcceptance (attached only when the approved create executes).
+    expect(await validateCampaign(provider, { workspaceId: 'ws', args: createArgs({ geolocations: ['GB'], ageMin: 18, ageMax: 44, languages: ['EN'] }) })).toMatchObject({ ok: true, platform: 'meta' });
+    expect(await validateCampaign(provider, { workspaceId: 'ws', args: createArgs({ geolocations: ['GB'], communities: ['london'], languages: ['EN'] }, 'reddit') })).toMatchObject({ ok: true, platform: 'reddit' });
+    // Still strict on every other field.
+    expect(await validateCampaign(provider, { workspaceId: 'ws', args: { ...createArgs({ geolocations: ['GB'] }), surprise: 1 } })).toMatchObject({ ok: false });
+  });
+
+  it('executing a create still requires the research binding', () => {
+    expect(() => parseVerbArgs('ads.create_campaign', createArgs({ geolocations: ['GB'] }))).toThrow(RequestValidationError);
   });
 });
