@@ -77,6 +77,11 @@ function makeProvider(options: { refuseCreate?: boolean; delayMs?: number } = {}
   };
 }
 
+const ONE_DAY = (() => {
+  const start = new Date(Date.now() + 60_000);
+  return { start: start.toISOString(), end: new Date(start.getTime() + 86_400_000).toISOString() };
+})();
+
 function createRequest(overrides: Partial<CampaignActionRequest> = {}): CampaignActionRequest {
   return {
     workspaceId: FIXTURE_WORKSPACE,
@@ -92,6 +97,8 @@ function createRequest(overrides: Partial<CampaignActionRequest> = {}): Campaign
       platform: 'reddit',
       providerPostId: FIXTURE_PROVIDER_POST_ID,
       researchAcceptance: FIXTURE_RESEARCH_ACCEPTANCE,
+      // One-day campaigns: lifetime allocation = dailyBudget (spend-bounds.ts derives cap = daily x days).
+      schedule: { startTime: ONE_DAY.start, endTime: ONE_DAY.end },
     },
     ...overrides,
   };
