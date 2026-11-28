@@ -106,6 +106,22 @@ export interface AdsTx {
     idempotencyKey: string;
     nowIso: string;
   }): Promise<void>;
+  /** Net daily allocation the ledger still holds for one campaign (reserves minus releases and frees). */
+  campaignReservedDaily(workspaceId: string, campaignId: string): Promise<number>;
+  /**
+   * Frees daily allocation after a provider-confirmed budget cut or pause (dailyFreeUsd > 0). Stored as a negative
+   * daily reserve keyed `${idempotencyKey}:free`, so it is idempotent; the lifetime reservation is never freed.
+   */
+  freeGoalDaily(input: {
+    workspaceId: string;
+    goalId: string;
+    campaignId: string;
+    platform: LedgerReservationInput['platform'];
+    idempotencyKey: string;
+    dailyFreeUsd: number;
+    currency: string;
+    nowIso: string;
+  }): Promise<void>;
 }
 
 /** Campaign statuses the metrics sync reads reports for (read-only; never drafts, failed or ambiguous rows). */

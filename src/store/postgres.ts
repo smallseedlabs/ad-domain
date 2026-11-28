@@ -326,6 +326,40 @@ function txImpl(client: Queryable): AdsTx {
         [randomUUID(), releaseKey, input.nowIso, input.workspaceId, input.idempotencyKey]
       );
     },
+    async campaignReservedDaily(workspaceId, campaignId) {
+      const res = await client.query<{ daily: string | number | null }>(
+        `SELECT COALESCE(SUM(r.daily_allocation_usd), 0) AS daily
+         FROM ads.budget_ledger r
+         WHERE r.workspace_id = $1 AND r.campaign_id = $2 AND r.kind = 'reserve'
+           AND NOT EXISTS (
+             SELECT 1 FROM ads.budget_ledger rel
+             WHERE rel.workspace_id = r.workspace_id AND rel.kind = 'release'
+               AND rel.idempotency_key = r.idempotency_key || ':release'
+           )`,
+        [workspaceId, campaignId]
+      );
+      return Number(res.rows[0]?.daily ?? 0);
+    },
+    async freeGoalDaily(input) {
+      if (!(input.dailyFreeUsd > 0)) return;
+      await client.query(
+        `INSERT INTO ads.budget_ledger
+          (id, workspace_id, goal_id, campaign_id, platform, kind, amount_usd, daily_allocation_usd, currency, idempotency_key, created_at)
+         VALUES ($1::uuid, $2, $3, $4, $5, 'reserve', 0, $6, $7, $8, $9::timestamptz)
+         ON CONFLICT (workspace_id, idempotency_key, kind) DO NOTHING`,
+        [
+          randomUUID(),
+          input.workspaceId,
+          input.goalId,
+          input.campaignId,
+          input.platform,
+          -input.dailyFreeUsd,
+          input.currency,
+          `${input.idempotencyKey}:free`,
+          input.nowIso,
+        ]
+      );
+    },
   };
 }
 
