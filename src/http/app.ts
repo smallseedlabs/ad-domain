@@ -1,3 +1,4 @@
+import { enterProviderAudit } from '../audit/provider-http.js';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -112,6 +113,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (caller.workspaceId && caller.workspaceId !== parsed.data.workspaceId) {
       return deny(deps, request, reply, 403, 'workspace_mismatch', 'workspace in the body does not match the caller identity', parsed.data.workspaceId);
     }
+    bindTrace(request, parsed.data.workspaceId, parsed.data.goalId);
     const report = await buildPreflightReport({
       config: deps.config,
       store: deps.store,
@@ -141,6 +143,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (caller.workspaceId && caller.workspaceId !== parsed.data.workspaceId) {
       return deny(deps, request, reply, 403, 'workspace_mismatch', 'workspace in the body does not match the caller identity', parsed.data.workspaceId);
     }
+    bindTrace(request, parsed.data.workspaceId, parsed.data.goalId);
     const result = await validateCampaign(deps.provider, parsed.data);
     return reply.status(result.ok ? 200 : 422).send(result.ok ? result : errorBody(result.code, result.message));
   });
@@ -166,6 +169,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.status(400).send(errorBody('invalid_request', 'Idempotency-Key header does not match body.idempotencyKey'));
     }
     try {
+      if (body.traceId) enterProviderAudit({ traceId: body.traceId, workspaceId: body.workspaceId, ...(goalIdOf(body) ? { goalId: goalIdOf(body) } : {}) });
       const result: AdsDomainResult = await executeCampaignAction(deps, body, caller, idempotencyKey);
       return reply.status(200).send(result);
     } catch (err) {
@@ -207,6 +211,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.status(400).send(errorBody('invalid_request', 'Idempotency-Key header does not match body.idempotencyKey'));
     }
     try {
+      if (body.traceId) enterProviderAudit({ traceId: body.traceId, workspaceId: body.workspaceId, ...(goalIdOf(body) ? { goalId: goalIdOf(body) } : {}) });
       const result: AdsDomainResult = await executeMetricsFetch(deps, body, caller, idempotencyKey);
       return reply.status(200).send(result);
     } catch (err) {
@@ -303,4 +308,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   });
 
   return app;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** Read-only routes carry the caller's trace in x-trace-id; provider calls made while serving them are audited under it. */
+function bindTrace(request: { headers: Record<string, unknown> }, workspaceId: string, goalId?: string): void {
+  const raw = request.headers['x-trace-id'];
+  const traceId = typeof raw === 'string' && UUID_RE.test(raw) ? raw : undefined;
+  if (traceId) enterProviderAudit({ traceId, workspaceId, ...(goalId ? { goalId } : {}) });
+}
+
+function goalIdOf(body: unknown): string | undefined {
+  const g = (body as { goalId?: unknown; args?: { goalId?: unknown } } | null)?.goalId ?? (body as { args?: { goalId?: unknown } } | null)?.args?.goalId;
+  return typeof g === 'string' && UUID_RE.test(g) ? g : undefined;
 }
