@@ -386,6 +386,38 @@ async function executeOnce(
             return { kind: 'done' as const, result };
           }
         }
+        if (args.verb === 'ads.resume_campaign') {
+          // A pause freed this campaign's daily allocation; resuming takes it back under the same caps.
+          const goalId = existing.goalId ?? request.goalId;
+          const held = await tx.campaignReservedDaily(request.workspaceId, existing.probaCampaignId);
+          const need = Math.round((existing.dailyBudget - held) * 10000) / 10000;
+          if (need > 0) {
+            if (!goalId) {
+              const result = fail('goal_required', 'resuming needs the campaign goal; Ads never pools spend into a default goal');
+              await finishRejected(tx, deps, request, idempotencyKey, args, result);
+              return { kind: 'done' as const, result };
+            }
+            const storedCaps = await tx.getGoalBudgetCaps(request.workspaceId, goalId);
+            const ledgerCheck = await tx.reserveGoalBudget({
+              workspaceId: request.workspaceId,
+              goalId,
+              campaignId: existing.probaCampaignId,
+              platform: existing.platform,
+              idempotencyKey,
+              lifetimeAllocationUsd: 0,
+              dailyAllocationUsd: need,
+              currency: existing.currency,
+              nowIso: deps.clock.now().toISOString(),
+              isNewLiveCampaign: false,
+              caps: resolveLedgerCaps({ ...deps.config.ads, accountDailyCap: deps.config.ads.maxDailyBudget }, storedCaps),
+            });
+            if (!ledgerCheck.ok) {
+              const result = fail(ledgerCheck.code, ledgerCheck.message);
+              await finishRejected(tx, deps, request, idempotencyKey, args, result);
+              return { kind: 'done' as const, result };
+            }
+          }
+        }
         campaign = existing;
       }
     } catch (err) {
@@ -565,6 +597,29 @@ async function executeOnce(
       reconcile: null,
     });
     if (!updated) throw new StaleVersionError();
+    // Provider confirmed a cut or a pause: free the daily allocation it no longer uses, so a raise on another cell
+    // fits under the same goal/account daily caps. Lifetime stays reserved; a resume re-reserves under the caps.
+    const freedDaily =
+      parsed.verb === 'ads.pause_campaign'
+        ? current.dailyBudget
+        : parsed.verb === 'ads.update_campaign' && typeof parsed.dailyBudget === 'number' && parsed.dailyBudget < current.dailyBudget
+          ? current.dailyBudget - parsed.dailyBudget
+          : 0;
+    const freeGoalId = current.goalId ?? request.goalId;
+    if (freedDaily > 0 && freeGoalId) {
+      const held = await tx.campaignReservedDaily(request.workspaceId, current.probaCampaignId);
+      const free = Math.round(Math.min(freedDaily, held) * 10000) / 10000;
+      await tx.freeGoalDaily({
+        workspaceId: request.workspaceId,
+        goalId: freeGoalId,
+        campaignId: current.probaCampaignId,
+        platform: current.platform,
+        idempotencyKey,
+        dailyFreeUsd: free,
+        currency: current.currency,
+        nowIso: deps.clock.now().toISOString(),
+      });
+    }
     const result = mappingOf(updated, outcome.mapping);
     await tx.completeCommand({
       workspaceId: request.workspaceId,

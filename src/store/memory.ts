@@ -231,6 +231,34 @@ export class MemoryStore implements AdsStore {
           createdAt: input.nowIso,
         });
       },
+      campaignReservedDaily: async (workspaceId, campaignId) => {
+        const released = new Set(
+          this.ledger
+            .filter((e) => e.workspaceId === workspaceId && e.kind === 'release')
+            .map((e) => e.idempotencyKey.replace(/:release$/, ''))
+        );
+        return this.ledger
+          .filter((e) => e.workspaceId === workspaceId && e.campaignId === campaignId && e.kind === 'reserve' && !released.has(e.idempotencyKey))
+          .reduce((sum, e) => sum + e.dailyAllocationUsd, 0);
+      },
+      freeGoalDaily: async (input) => {
+        if (!(input.dailyFreeUsd > 0)) return;
+        const key = `${input.idempotencyKey}:free`;
+        if (this.ledger.some((e) => e.workspaceId === input.workspaceId && e.idempotencyKey === key && e.kind === 'reserve')) return;
+        this.ledger.push({
+          id: randomUUID(),
+          workspaceId: input.workspaceId,
+          goalId: input.goalId,
+          campaignId: input.campaignId,
+          platform: input.platform,
+          kind: 'reserve',
+          amountUsd: 0,
+          dailyAllocationUsd: -input.dailyFreeUsd,
+          currency: input.currency,
+          idempotencyKey: key,
+          createdAt: input.nowIso,
+        });
+      },
     };
   }
 
