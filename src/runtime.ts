@@ -1,3 +1,5 @@
+import { AuditingHttpTransport } from './audit/provider-http.js';
+import type { HttpTransport } from './providers/http.js';
 import pg from 'pg';
 import type { JWTVerifyGetKey } from 'jose';
 import { ConfigError } from './errors.js';
@@ -48,8 +50,11 @@ export interface AdsRuntime {
   close(): Promise<void>;
 }
 
-function createRedditProvider(reddit: Extract<AdsServiceConfig['reddit'], { enabled: true }>, production: boolean): ProviderAdapter {
-  const transport = new FetchHttpTransport();
+function createRedditProvider(
+  reddit: Extract<AdsServiceConfig['reddit'], { enabled: true }>,
+  production: boolean,
+  transport: HttpTransport
+): ProviderAdapter {
   const { apiBaseUrl, timeoutMs, userAgent, conversionPixelId, reportMaxPages } = reddit;
   const common = { apiBaseUrl, timeoutMs, userAgent, conversionPixelId, reportMaxPages };
   if (reddit.tokenSource === 'broker') {
@@ -131,7 +136,15 @@ export async function createRuntime(config: AdsServiceConfig, overrides: Runtime
   }
   const provider =
     overrides.provider ??
-    (config.reddit.enabled ? createRedditProvider(config.reddit, config.env === 'production') : new UnconfiguredProvider());
+    (config.reddit.enabled ? createRedditProvider(
+        config.reddit,
+        config.env === 'production',
+        new AuditingHttpTransport(new FetchHttpTransport(), {
+          sink: (event) => store.withTransaction((tx) => tx.enqueueAudit(event)),
+          clock,
+          contentEnabled: config.audit.contentEnabled,
+        })
+      ) : new UnconfiguredProvider());
 
   const relay = new OutboxRelay({
     store,
