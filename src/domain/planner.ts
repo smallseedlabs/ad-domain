@@ -1,7 +1,7 @@
 import type { AdPlatform } from '../types/http.js';
 
-export const MIN_TEST_BUDGET = 30;
-export const MULTI_PLATFORM_MIN_BUDGET = 100;
+/** One cell at the minimum daily rate for the shortest run (3 days x 5). */
+export const MIN_TEST_BUDGET = 15;
 export const PURCHASE_OPT_MIN_DAILY_BUDGET = 100;
 
 export type PlannerObjective =
@@ -59,10 +59,15 @@ export type PlannerResult =
   | { ok: true; plan: PlannerPlan }
   | { ok: false; code: 'missing_targeting' | 'budget_below_minimum' | 'missing_platform'; message: string };
 
-function maxCellsForBudget(budget: number): number {
-  if (budget >= 300) return 4;
-  if (budget >= 100) return 2;
-  return 1;
+/**
+ * Smallest daily budget one test cell (one live campaign) gets. A cell = one platform or one variant.
+ * Low-budget rule: a goal can run as many cells as its total buys at this daily rate for the run.
+ */
+export const MIN_CELL_DAILY_BUDGET = 5;
+export const MAX_CELLS = 4;
+
+function maxCellsForBudget(budget: number, durationDays: number): number {
+  return Math.max(1, Math.min(MAX_CELLS, Math.floor(budget / (MIN_CELL_DAILY_BUDGET * durationDays) + 1e-9)));
 }
 
 export function planCampaign(input: PlannerInput): PlannerResult {
@@ -110,18 +115,18 @@ export function planCampaign(input: PlannerInput): PlannerResult {
   const durationDays = Math.min(30, Math.max(3, Math.round(input.durationDays ?? 7)));
 
   let platforms = [...input.platforms];
-  if (platforms.length > 1 && totalBudget < MULTI_PLATFORM_MIN_BUDGET) {
-    const kept = [platforms[0]];
+  const budgetCellCap = maxCellsForBudget(totalBudget, durationDays);
+  if (platforms.length > budgetCellCap) {
+    const kept = platforms.slice(0, budgetCellCap);
     clamps.push({
       field: 'platforms',
       requested: platforms,
       applied: kept,
-      reason: `Multi-platform requires budget >= ${MULTI_PLATFORM_MIN_BUDGET}`,
+      reason: `Each platform needs at least ${MIN_CELL_DAILY_BUDGET}/day for ${durationDays} days; budget ${totalBudget} supports ${budgetCellCap}`,
     });
     platforms = kept;
   }
 
-  const budgetCellCap = maxCellsForBudget(totalBudget);
   let cells = budgetCellCap;
   if (typeof input.requestedCells === 'number' && input.requestedCells >= 1) {
     const reqCells = Math.floor(input.requestedCells);
