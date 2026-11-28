@@ -228,6 +228,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdsServiceConf
 
   const reddit = loadRedditConfig(env, nodeEnv);
   const metricsSyncEnabled = envBool(env, 'ADS_METRICS_SYNC_ENABLED', false);
+  if (nodeEnv === 'production' && !metricsSyncEnabled) {
+    // G1: the spend watchdog runs inside metrics sync, so production never boots without it.
+    throw new ConfigError('ADS_METRICS_SYNC_ENABLED=true is required when NODE_ENV=production (the spend watchdog runs inside metrics sync)');
+  }
 
   return {
     env: nodeEnv,

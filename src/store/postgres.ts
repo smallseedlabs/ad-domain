@@ -54,6 +54,7 @@ function asCampaign(row: pg.QueryResultRow): CampaignRecord {
     providerAdGroupId: row.provider_ad_group_id ? String(row.provider_ad_group_id) : undefined,
     providerAdId: row.provider_ad_id ? String(row.provider_ad_id) : undefined,
     reconcile: (row.reconcile as Record<string, unknown> | null) ?? null,
+    ...(typeof row.in_learning === 'boolean' ? { inLearning: row.in_learning } : {}),
   };
 }
 
@@ -339,7 +340,8 @@ export class PostgresStore implements AdsStore {
 
   async listMetricsSyncTargets(platform: AdPlatform, limit: number): Promise<CampaignRecord[]> {
     const result = await this.pool.query(
-      `SELECT * FROM ads.campaigns
+      // in_learning: campaigns younger than 72 h are synced every 15 min (H1-03).
+      `SELECT *, (created_at > now() - interval '72 hours') AS in_learning FROM ads.campaigns
         WHERE platform = $1 AND status = ANY($2::text[])
           AND provider_campaign_id IS NOT NULL AND provider_account_id IS NOT NULL
         ORDER BY workspace_id, proba_campaign_id

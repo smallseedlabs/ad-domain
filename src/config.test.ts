@@ -89,9 +89,17 @@ describe('H0-07 production budget caps and metricsSync decoupling', () => {
     expect(() => loadConfig(prodBase)).toThrow(/ADS_MAX_DAILY_BUDGET/);
     expect(() => loadConfig({ ...prodBase, ADS_MAX_DAILY_BUDGET: '100' })).toThrow(/ADS_MAX_MONTHLY_SPEND/);
 
-    const ok = loadConfig({ ...prodBase, ADS_MAX_DAILY_BUDGET: '100', ADS_MAX_MONTHLY_SPEND: '1000' });
+    expect(() => loadConfig({ ...prodBase, ADS_MAX_DAILY_BUDGET: '100', ADS_MAX_MONTHLY_SPEND: '1000' })).toThrow(/ADS_METRICS_SYNC_ENABLED/);
+    const ok = loadConfig({ ...prodBase, ADS_MAX_DAILY_BUDGET: '100', ADS_MAX_MONTHLY_SPEND: '1000', ADS_METRICS_SYNC_ENABLED: 'true' });
     expect(ok.ads.maxDailyBudget).toBe(100);
     expect(ok.ads.maxMonthlySpend).toBe(1000);
+  });
+
+  it('G1: production refuses to boot with metrics sync (and so the watchdog) off', () => {
+    const caps = { ADS_MAX_DAILY_BUDGET: '100', ADS_MAX_MONTHLY_SPEND: '1000' };
+    expect(() => loadConfig({ ...prodBase, ...caps })).toThrow(/ADS_METRICS_SYNC_ENABLED=true is required/);
+    expect(() => loadConfig({ ...prodBase, ...caps, ADS_METRICS_SYNC_ENABLED: 'false' })).toThrow(/ADS_METRICS_SYNC_ENABLED=true is required/);
+    expect(loadConfig({ ...prodBase, ...caps, ADS_METRICS_SYNC_ENABLED: 'true' }).metricsSync.enabled).toBe(true);
   });
 
   it('allows ADS_METRICS_SYNC_ENABLED=true without REDDIT_ADS_ENABLED=true (Meta-only deployments)', () => {

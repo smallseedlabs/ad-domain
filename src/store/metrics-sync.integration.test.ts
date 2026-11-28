@@ -66,4 +66,17 @@ describe.skipIf(!realPostgresUrl())('listMetricsSyncTargets [real-pg]', () => {
 
     expect(await store.listMetricsSyncTargets('reddit', 1)).toHaveLength(1);
   });
+
+  it('G1/H1-03: marks campaigns younger than 72 h as inLearning so sync runs every 15 minutes', async () => {
+    const fresh = row({ providerAccountId: 'a2_learning' });
+    const old = row({ providerAccountId: 'a2_learning' });
+    await store.withTransaction(async (tx) => {
+      await tx.insertCampaign(fresh);
+      await tx.insertCampaign(old);
+    });
+    await pool.query(`UPDATE ads.campaigns SET created_at = now() - interval '5 days' WHERE proba_campaign_id = $1::uuid`, [old.probaCampaignId]);
+    const targets = await store.listMetricsSyncTargets('reddit', 500);
+    expect(targets.find((t) => t.probaCampaignId === fresh.probaCampaignId)?.inLearning).toBe(true);
+    expect(targets.find((t) => t.probaCampaignId === old.probaCampaignId)?.inLearning).toBe(false);
+  });
 });
