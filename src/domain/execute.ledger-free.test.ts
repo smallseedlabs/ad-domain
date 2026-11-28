@@ -90,3 +90,41 @@ describe('G1 invariant: the goal ledger frees daily allocation on a confirmed cu
     expect(await goalDaily()).toBe(5);
   });
 });
+
+describe('G1 invariant: the operator lifetime total tightens the goal ledger cap', () => {
+  it('a create whose lifetime would exceed the operator total is refused, even when the workspace env cap is higher', async () => {
+    const fake = new FakeProvider();
+    fake.billing = eligibleBillingClaim();
+    const store = new MemoryStore();
+    await store.withTransaction(async (tx) => {
+      await tx.upsertAccount({ workspaceId: FIXTURE_WORKSPACE, platform: 'reddit', accountId: fake.accountId, status: 'ready' });
+      await tx.setGoalBudgetCaps(FIXTURE_WORKSPACE, FIXTURE_GOAL_ID, { goalLifetimeCapUsd: 70, goalDailyCapUsd: 10, maxLivePerGoal: 3 });
+    });
+    const deps = { config: testConfig(), store, provider: fake, clock: new SystemClock() };
+    const body = (lifetimeCap: number, dailyBudget: number, lifetimeBudget: number): CampaignActionRequest =>
+      ({
+        traceId: FIXTURE_TRACE_ID,
+        workspaceId: FIXTURE_WORKSPACE,
+        userId: FIXTURE_USER_ID,
+        goalId: FIXTURE_GOAL_ID,
+        verb: 'ads.create_campaign',
+        goalLifetimeCap: lifetimeCap,
+        goalDailyCap: dailyBudget,
+        args: {
+          name: 'cell',
+          landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+          dailyBudget,
+          lifetimeBudget,
+          currency: 'USD',
+          platform: 'reddit',
+          providerPostId: FIXTURE_PROVIDER_POST_ID,
+          researchAcceptance: FIXTURE_RESEARCH_ACCEPTANCE,
+        },
+      }) as CampaignActionRequest;
+    const over = await executeCampaignAction(deps, body(10, 5, 35), caller(), randomUUID());
+    expect(over.ok).toBe(false);
+    const ok = await executeCampaignAction(deps, body(10, 1.42, 10), caller(), randomUUID());
+    expect(ok.ok).toBe(true);
+  });
+});
+

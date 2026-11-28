@@ -116,6 +116,30 @@ interface PreparedCommand {
 
 const inProcessClaims = new Map<string, Promise<AdsDomainResult>>();
 
+
+async function applyRequestGoalCaps(
+  tx: { getGoalBudgetCaps: AdsTx['getGoalBudgetCaps']; setGoalBudgetCaps: AdsTx['setGoalBudgetCaps'] },
+  request: CampaignActionRequest,
+  deps: ExecuteDeps
+): Promise<void> {
+  const goalId = request.goalId;
+  if (!goalId) return;
+  const life = request.goalLifetimeCap;
+  const daily = request.goalDailyCap;
+  if (!(typeof life === 'number' && life > 0) && !(typeof daily === 'number' && daily > 0)) return;
+  const stored = await tx.getGoalBudgetCaps(request.workspaceId, goalId);
+  const env = resolveLedgerCaps({ ...deps.config.ads, accountDailyCap: deps.config.ads.maxDailyBudget }, stored);
+  const goalLifetimeCapUsd = typeof life === 'number' && life > 0 ? Math.min(env.goalLifetimeCapUsd, life) : env.goalLifetimeCapUsd;
+  const goalDailyCapUsd = typeof daily === 'number' && daily > 0
+    ? Math.min(env.goalDailyCapUsd, daily, goalLifetimeCapUsd)
+    : Math.min(env.goalDailyCapUsd, goalLifetimeCapUsd);
+  await tx.setGoalBudgetCaps(request.workspaceId, goalId, {
+    goalLifetimeCapUsd,
+    goalDailyCapUsd,
+    maxLivePerGoal: env.maxLivePerGoal,
+  });
+}
+
 export async function executeCampaignAction(
   deps: ExecuteDeps,
   request: CampaignActionRequest,
@@ -291,6 +315,7 @@ async function executeOnce(
       return { kind: 'done' as const, result };
     }
 
+    await applyRequestGoalCaps(tx, request, deps);
     let campaign: CampaignRecord;
     try {
       if (args.verb === 'ads.create_campaign') {
