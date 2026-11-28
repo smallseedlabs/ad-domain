@@ -403,6 +403,9 @@ export class MetaAdsAdapter implements ProviderAdapter {
     if (res.kind === 'timeout') return { kind: 'refused', code: 'provider_unavailable', message: 'Meta insights timed out' };
     if (res.status === 401 || res.status === 403) return { kind: 'refused', code: 'provider_unauthorized', message: 'Meta token unauthorized' };
     if (res.status >= 400) return { kind: 'refused', code: 'provider_unavailable', message: this.errMsg(res.body, res.status) };
+    // Insights amounts are in the ad account's currency (e.g. GBP). Never label them USD.
+    const currency = await this.accountCurrency();
+    if (!currency) return { kind: 'refused', code: 'provider_unavailable', message: 'Meta ad account currency unavailable' };
 
     const rows = Array.isArray((res.body as { data?: unknown[] } | null)?.data)
       ? ((res.body as { data: Array<Record<string, unknown>> }).data)
@@ -427,7 +430,7 @@ export class MetaAdsAdapter implements ProviderAdapter {
               spend: 0,
               conversions: 0,
             },
-            currency: 'USD',
+            currency,
             fetchedAt: query.fetchedAt,
             timezone: query.timezone,
             revision: 0,
@@ -459,7 +462,7 @@ export class MetaAdsAdapter implements ProviderAdapter {
             conversions,
             ...(r.reach !== undefined ? { reach: Number(r.reach) || 0 } : {}),
           },
-          currency: 'USD',
+          currency,
           fetchedAt: query.fetchedAt,
           timezone: query.timezone,
           revision: 0,
@@ -468,6 +471,16 @@ export class MetaAdsAdapter implements ProviderAdapter {
       quarantined: [],
       pages: 1,
     };
+  }
+
+  private currencyCache: string | undefined;
+
+  private async accountCurrency(): Promise<string | undefined> {
+    if (this.currencyCache) return this.currencyCache;
+    const res = await this.get(`${this.accountId}?fields=currency`);
+    const raw = res.kind === 'response' && res.status < 400 ? (res.body as { currency?: unknown } | null)?.currency : undefined;
+    if (typeof raw === 'string' && /^[A-Za-z]{3}$/.test(raw)) this.currencyCache = raw.toUpperCase();
+    return this.currencyCache;
   }
 
   private async get(path: string): Promise<{ kind: 'response'; status: number; body: unknown } | { kind: 'timeout'; status: 0; body: null }> {
