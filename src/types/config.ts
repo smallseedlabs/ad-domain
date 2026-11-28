@@ -39,7 +39,7 @@ export interface AdsServiceConfig {
     maxDailyBudget: number | null;
     maxMonthlySpend: number | null;
     maxDailyBudgetCurrency: string | null;
-    /** G1 per-goal caps (ADS_GOAL_LIFETIME_CAP / ADS_GOAL_DAILY_CAP / ADS_MAX_LIVE_PER_GOAL); required in production. */
+    /** G1 per-goal money caps (ADS_GOAL_LIFETIME_CAP / ADS_GOAL_DAILY_CAP); required in production. maxLivePerGoal is kept for compat and is not enforced as a campaign-count cap. */
     goalLifetimeCap?: number | null;
     goalDailyCap?: number | null;
     maxLivePerGoal?: number | null;

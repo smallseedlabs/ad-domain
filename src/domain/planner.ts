@@ -1,8 +1,9 @@
 import type { AdPlatform } from '../types/http.js';
 
-/** One cell at the minimum daily rate for the shortest run (3 days x 5). */
-export const MIN_TEST_BUDGET = 15;
-export const PURCHASE_OPT_MIN_DAILY_BUDGET = 100;
+/** @deprecated No product floor: the operator total may be any positive amount. Kept so existing imports compile. */
+export const MIN_TEST_BUDGET = 0;
+/** @deprecated Not enforced. The brain chooses the objective; we do not fall back at an invented daily rate. */
+export const PURCHASE_OPT_MIN_DAILY_BUDGET = 0;
 
 export type PlannerObjective =
   | 'OUTCOME_TRAFFIC'
@@ -59,16 +60,10 @@ export type PlannerResult =
   | { ok: true; plan: PlannerPlan }
   | { ok: false; code: 'missing_targeting' | 'budget_below_minimum' | 'missing_platform'; message: string };
 
-/**
- * Smallest daily budget one test cell (one live campaign) gets. A cell = one platform or one variant.
- * Low-budget rule: a goal can run as many cells as its total buys at this daily rate for the run.
- */
-export const MIN_CELL_DAILY_BUDGET = 5;
-export const MAX_CELLS = 4;
-
-function maxCellsForBudget(budget: number, durationDays: number): number {
-  return Math.max(1, Math.min(MAX_CELLS, Math.floor(budget / (MIN_CELL_DAILY_BUDGET * durationDays) + 1e-9)));
-}
+/** @deprecated Not a product floor. Cell dailies are the brain's, inside the goal total. */
+export const MIN_CELL_DAILY_BUDGET = 0;
+/** @deprecated Not a product cap. The brain chooses how many cells. */
+export const MAX_CELLS = Number.POSITIVE_INFINITY;
 
 export function planCampaign(input: PlannerInput): PlannerResult {
   const countries = input.geolocations
@@ -91,11 +86,11 @@ export function planCampaign(input: PlannerInput): PlannerResult {
     };
   }
 
-  if (!Number.isFinite(input.totalBudget) || input.totalBudget < MIN_TEST_BUDGET) {
+  if (!Number.isFinite(input.totalBudget) || input.totalBudget <= 0) {
     return {
       ok: false,
       code: 'budget_below_minimum',
-      message: `Total budget ${input.totalBudget} is below minimum viable test budget (${MIN_TEST_BUDGET}).`,
+      message: `Total budget must be a positive number (the operator's lifetime total).`,
     };
   }
 
@@ -112,38 +107,17 @@ export function planCampaign(input: PlannerInput): PlannerResult {
     totalBudget = input.caps.maxLifetimeBudget;
   }
 
-  const durationDays = Math.min(30, Math.max(3, Math.round(input.durationDays ?? 7)));
+  const durationDays = Math.min(30, Math.max(1, Math.round(input.durationDays ?? 7)));
 
-  let platforms = [...input.platforms];
-  const budgetCellCap = maxCellsForBudget(totalBudget, durationDays);
-  if (platforms.length > budgetCellCap) {
-    const kept = platforms.slice(0, budgetCellCap);
-    clamps.push({
-      field: 'platforms',
-      requested: platforms,
-      applied: kept,
-      reason: `Each platform needs at least ${MIN_CELL_DAILY_BUDGET}/day for ${durationDays} days; budget ${totalBudget} supports ${budgetCellCap}`,
-    });
-    platforms = kept;
-  }
+  const platforms = [...input.platforms];
 
-  let cells = budgetCellCap;
+  // The brain decides the cell count. This calculator only honours an explicit request, else one cell per platform.
+  let cells = platforms.length;
   if (typeof input.requestedCells === 'number' && input.requestedCells >= 1) {
-    const reqCells = Math.floor(input.requestedCells);
-    if (reqCells <= budgetCellCap) {
-      cells = reqCells;
-    } else {
-      cells = budgetCellCap;
-      clamps.push({
-        field: 'cells',
-        requested: reqCells,
-        applied: budgetCellCap,
-        reason: `Budget ${totalBudget} supports at most ${budgetCellCap} test cell(s)`,
-      });
-    }
+    cells = Math.floor(input.requestedCells);
   }
 
-  const defaultDaily = Number((totalBudget / durationDays).toFixed(2));
+  const defaultDaily = Math.floor((totalBudget / durationDays) * 100) / 100;
   let dailyBudget =
     typeof input.requestedDailyBudget === 'number' && input.requestedDailyBudget > 0
       ? input.requestedDailyBudget
@@ -169,19 +143,8 @@ export function planCampaign(input: PlannerInput): PlannerResult {
     objective = 'OUTCOME_AWARENESS';
     optimizationGoal = 'IMPRESSIONS';
   } else if ((intent === 'sales' || intent === 'leads') && hasVerifiedPixel) {
-    if (intent === 'sales' && dailyBudget < PURCHASE_OPT_MIN_DAILY_BUDGET) {
-      objective = 'OUTCOME_TRAFFIC';
-      optimizationGoal = 'LANDING_PAGE_VIEWS';
-      clamps.push({
-        field: 'objective',
-        requested: 'OUTCOME_SALES',
-        applied: 'OUTCOME_TRAFFIC',
-        reason: `Daily budget ${dailyBudget} < ${PURCHASE_OPT_MIN_DAILY_BUDGET} cannot sustain purchase conversion learning`,
-      });
-    } else {
-      objective = intent === 'sales' ? 'OUTCOME_SALES' : 'OUTCOME_LEADS';
-      optimizationGoal = 'OFFSITE_CONVERSIONS';
-    }
+    objective = intent === 'sales' ? 'OUTCOME_SALES' : 'OUTCOME_LEADS';
+    optimizationGoal = 'OFFSITE_CONVERSIONS';
   } else if ((intent === 'sales' || intent === 'leads') && !hasVerifiedPixel) {
     clamps.push({
       field: 'objective',

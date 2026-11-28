@@ -1,6 +1,6 @@
 [
   {
-    "name": "1. £10 below minimum (15) -> refuse",
+    "name": "1. \u00a310 lifetime total is accepted (no invented minimum)",
     "input": {
       "totalBudget": 10,
       "currency": "GBP",
@@ -18,12 +18,13 @@
       }
     },
     "expected": {
-      "ok": false,
-      "code": "budget_below_minimum"
+      "ok": true,
+      "cells": 1,
+      "objective": "OUTCOME_TRAFFIC"
     }
   },
   {
-    "name": "2. £30 -> 1 cell",
+    "name": "2. \u00a330 -> 1 cell",
     "input": {
       "totalBudget": 30,
       "currency": "GBP",
@@ -47,7 +48,7 @@
     }
   },
   {
-    "name": "3. £100 -> 2 cells",
+    "name": "3. \u00a3100, one platform -> 1 cell (brain, not a 5/day formula)",
     "input": {
       "totalBudget": 100,
       "currency": "GBP",
@@ -66,12 +67,12 @@
     },
     "expected": {
       "ok": true,
-      "cells": 2,
+      "cells": 1,
       "objective": "OUTCOME_TRAFFIC"
     }
   },
   {
-    "name": "4. £300 -> 4 cells",
+    "name": "4. \u00a3300, one platform -> 1 cell (no max-4 / 5-per-day invented cells)",
     "input": {
       "totalBudget": 300,
       "currency": "GBP",
@@ -90,7 +91,7 @@
     },
     "expected": {
       "ok": true,
-      "cells": 4,
+      "cells": 1,
       "objective": "OUTCOME_TRAFFIC"
     }
   },
@@ -146,7 +147,7 @@
     }
   },
   {
-    "name": "7. purchase < $100/day -> upper-funnel fallback",
+    "name": "7. purchase intent with a verified pixel stays sales (no $100/day fallback)",
     "input": {
       "totalBudget": 200,
       "currency": "USD",
@@ -167,9 +168,8 @@
     },
     "expected": {
       "ok": true,
-      "objective": "OUTCOME_TRAFFIC",
-      "optimizationGoal": "LANDING_PAGE_VIEWS",
-      "minClamps": 1
+      "objective": "OUTCOME_SALES",
+      "optimizationGoal": "OFFSITE_CONVERSIONS"
     }
   },
   {
@@ -194,11 +194,11 @@
     "expected": {
       "ok": true,
       "creativeFormat": "VIDEO",
-      "cells": 3
+      "cells": 1
     }
   },
   {
-    "name": "9. 2 platforms at £5/day each for 7 days (total 70)",
+    "name": "9. 2 platforms on a \u00a370 total stay two cells",
     "input": {
       "totalBudget": 70,
       "currency": "GBP",
@@ -294,7 +294,7 @@
     }
   },
   {
-    "name": "13. 2 platforms requested on £35/7 days -> one platform (each needs 5/day)",
+    "name": "13. 2 platforms on \u00a335/7 days stay two cells (no 5/day floor)",
     "input": {
       "totalBudget": 35,
       "currency": "GBP",
@@ -314,8 +314,8 @@
     },
     "expected": {
       "ok": true,
-      "platformCount": 1,
-      "cells": 1
+      "platformCount": 2,
+      "cells": 2
     }
   }
 ]
