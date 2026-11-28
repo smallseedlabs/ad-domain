@@ -37,7 +37,8 @@ export type LedgerRefusalCode =
   | 'goal_lifetime_cap_exceeded'
   | 'goal_daily_cap_exceeded'
   | 'account_daily_cap_exceeded'
-  | 'goal_max_live_exceeded';
+  | 'goal_max_live_exceeded'
+  | 'currency_mismatch';
 
 export type LedgerCheckResult =
   | { ok: true; entryId: string }
@@ -84,4 +85,23 @@ export function evaluateLedgerReservation(
     };
   }
   return { ok: true };
+}
+
+/** Fallback caps when neither the goal nor the deployment sets one (plan §6.3 defaults). Never unlimited. */
+export const DEFAULT_GOAL_CAPS = Object.freeze({ lifetime: 150, daily: 20, maxLive: 3 });
+
+/**
+ * G1: effective caps are the deployment caps tightened by any stored per-goal caps. A missing value
+ * falls back to DEFAULT_GOAL_CAPS, never to an unlimited number.
+ */
+export function resolveLedgerCaps(
+  configCaps: { goalLifetimeCap?: number | null; goalDailyCap?: number | null; maxLivePerGoal?: number | null; accountDailyCap?: number | null },
+  stored?: { goalLifetimeCapUsd: number; goalDailyCapUsd: number; maxLivePerGoal: number }
+): GoalLedgerCaps {
+  const tight = (a: number, b?: number) => (typeof b === 'number' && Number.isFinite(b) && b > 0 ? Math.min(a, b) : a);
+  const goalLifetimeCapUsd = tight(configCaps.goalLifetimeCap ?? DEFAULT_GOAL_CAPS.lifetime, stored?.goalLifetimeCapUsd);
+  const goalDailyCapUsd = tight(configCaps.goalDailyCap ?? DEFAULT_GOAL_CAPS.daily, stored?.goalDailyCapUsd);
+  const maxLivePerGoal = tight(configCaps.maxLivePerGoal ?? DEFAULT_GOAL_CAPS.maxLive, stored?.maxLivePerGoal);
+  const accountDailyCapUsd = configCaps.accountDailyCap ?? goalDailyCapUsd;
+  return { goalLifetimeCapUsd, goalDailyCapUsd, accountDailyCapUsd, maxLivePerGoal };
 }

@@ -244,6 +244,7 @@ function txImpl(client: Queryable): AdsTx {
         goal_daily: number;
         account_daily: number;
         goal_live_count: number;
+        other_currency: number;
       }>(
         `WITH active_reserves AS (
            SELECT r.*
@@ -261,12 +262,20 @@ function txImpl(client: Queryable): AdsTx {
            COALESCE(SUM(CASE WHEN goal_id = $2 THEN amount_usd ELSE 0 END), 0) AS goal_lifetime,
            COALESCE(SUM(CASE WHEN goal_id = $2 THEN daily_allocation_usd ELSE 0 END), 0) AS goal_daily,
            COALESCE(SUM(daily_allocation_usd), 0) AS account_daily,
-           COUNT(DISTINCT CASE WHEN goal_id = $2 THEN campaign_id ELSE NULL END)::int AS goal_live_count
+           COUNT(DISTINCT CASE WHEN goal_id = $2 THEN campaign_id ELSE NULL END)::int AS goal_live_count,
+           COUNT(*) FILTER (WHERE currency <> $3)::int AS other_currency
          FROM active_reserves`,
-        [input.workspaceId, input.goalId]
+        [input.workspaceId, input.goalId, input.currency]
       );
 
       const row = totals.rows[0];
+      if (Number(row?.other_currency ?? 0) > 0) {
+        return {
+          ok: false,
+          code: 'currency_mismatch',
+          message: `Workspace has live reservations in another currency than ${input.currency}; Ads never adds amounts across currencies.`,
+        };
+      }
       const check = evaluateLedgerReservation(
         {
           goalReservedLifetimeUsd: Number(row?.goal_lifetime ?? 0),

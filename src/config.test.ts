@@ -89,9 +89,21 @@ describe('H0-07 production budget caps and metricsSync decoupling', () => {
     expect(() => loadConfig(prodBase)).toThrow(/ADS_MAX_DAILY_BUDGET/);
     expect(() => loadConfig({ ...prodBase, ADS_MAX_DAILY_BUDGET: '100' })).toThrow(/ADS_MAX_MONTHLY_SPEND/);
 
-    const ok = loadConfig({ ...prodBase, ADS_MAX_DAILY_BUDGET: '100', ADS_MAX_MONTHLY_SPEND: '1000' });
+    const caps = { ADS_MAX_DAILY_BUDGET: '100', ADS_MAX_MONTHLY_SPEND: '1000' };
+    expect(() => loadConfig({ ...prodBase, ...caps })).toThrow(/ADS_GOAL_LIFETIME_CAP/);
+    const ok = loadConfig({ ...prodBase, ...caps, ADS_GOAL_LIFETIME_CAP: '150', ADS_GOAL_DAILY_CAP: '20', ADS_MAX_LIVE_PER_GOAL: '3' });
     expect(ok.ads.maxDailyBudget).toBe(100);
     expect(ok.ads.maxMonthlySpend).toBe(1000);
+    expect(ok.ads.goalLifetimeCap).toBe(150);
+  });
+
+  it('G1: production refuses to boot without per-goal caps', () => {
+    const caps = { ADS_MAX_DAILY_BUDGET: '100', ADS_MAX_MONTHLY_SPEND: '1000' };
+    for (const missing of ['ADS_GOAL_LIFETIME_CAP', 'ADS_GOAL_DAILY_CAP', 'ADS_MAX_LIVE_PER_GOAL']) {
+      const env: Record<string, string> = { ...prodBase, ...caps, ADS_GOAL_LIFETIME_CAP: '150', ADS_GOAL_DAILY_CAP: '20', ADS_MAX_LIVE_PER_GOAL: '3' };
+      delete env[missing];
+      expect(() => loadConfig(env)).toThrow(/ADS_GOAL_LIFETIME_CAP/);
+    }
   });
 
   it('allows ADS_METRICS_SYNC_ENABLED=true without REDDIT_ADS_ENABLED=true (Meta-only deployments)', () => {

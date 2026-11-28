@@ -125,6 +125,10 @@ describe('H1-02 transactional budget ledger', () => {
       NODE_ENV: 'test',
       AUDIT_PUBLISHER: 'log',
       ADS_MAX_DAILY_BUDGET: '50',
+      // Deployment ceilings above the stored goal caps so the stored caps are what bind here.
+      ADS_GOAL_LIFETIME_CAP: '1000',
+      ADS_GOAL_DAILY_CAP: '100',
+      ADS_MAX_LIVE_PER_GOAL: '10',
     });
 
     const deps = {
@@ -233,6 +237,9 @@ describe('H1-02 transactional budget ledger', () => {
       NODE_ENV: 'test',
       AUDIT_PUBLISHER: 'log',
       ADS_MAX_DAILY_BUDGET: '100',
+      ADS_GOAL_LIFETIME_CAP: '1000',
+      ADS_GOAL_DAILY_CAP: '100',
+      ADS_MAX_LIVE_PER_GOAL: '10',
     });
     const deps = {
       config,
@@ -252,5 +259,57 @@ describe('H1-02 transactional budget ledger', () => {
     expect(successes).toHaveLength(1);
     expect(failures).toHaveLength(1);
     expect(failures[0]).toMatchObject({ ok: false, code: 'goal_max_live_exceeded' });
+  });
+});
+
+describe('G1 invariant: the ledger fails closed', () => {
+  const deps = (store: MemoryStore, env: Record<string, string> = {}) => ({
+    config: loadConfig({ NODE_ENV: 'test', AUDIT_PUBLISHER: 'log', ...env }),
+    store,
+    provider: makeProvider(),
+    clock: fakeClock(),
+    researchAcceptance: { verify: () => ({ ok: true as const, mode: 'fixture' as const }) },
+  });
+  const seed = async (store: MemoryStore) =>
+    store.withTransaction(async (tx) => {
+      await tx.upsertAccount({ workspaceId: FIXTURE_WORKSPACE, platform: 'reddit', accountId: 'act_1', status: 'ready' });
+    });
+
+  it('enforces the default caps (150 lifetime / 20 daily / 3 live) when no goal caps or deployment caps are set', async () => {
+    const store = new MemoryStore();
+    await seed(store);
+    const d = deps(store);
+    const over = await executeCampaignAction(d, createRequest({ args: { ...createRequest().args, dailyBudget: 25 } }), CALLER, 'fc1');
+    expect(over.ok).toBe(false);
+    if (!over.ok) expect(over.code).toMatch(/cap_exceeded/);
+    const results = [];
+    for (let i = 0; i < 5; i++) {
+      results.push(await executeCampaignAction(d, createRequest({ args: { ...createRequest().args, dailyBudget: 5 } }), CALLER, `fc-live-${i}`));
+    }
+    expect(results.filter((r) => r.ok)).toHaveLength(3);
+  });
+
+  it('property: no sequence of creates reserves more than the goal lifetime or daily cap', async () => {
+    const store = new MemoryStore();
+    await seed(store);
+    const d = deps(store, { ADS_GOAL_LIFETIME_CAP: '40', ADS_GOAL_DAILY_CAP: '15', ADS_MAX_LIVE_PER_GOAL: '50', ADS_MAX_DAILY_BUDGET: '1000' });
+    let reservedDaily = 0;
+    const budgets = [7, 3, 9, 1, 4, 6, 2, 8, 5, 3, 1, 1];
+    for (let i = 0; i < budgets.length; i++) {
+      const r = await executeCampaignAction(d, createRequest({ args: { ...createRequest().args, dailyBudget: budgets[i] } }), CALLER, `p-${i}`);
+      if (r.ok) reservedDaily += budgets[i]!;
+      expect(reservedDaily).toBeLessThanOrEqual(15);
+    }
+    expect(reservedDaily).toBeGreaterThan(0);
+  });
+
+  it('refuses a create in a different currency than live reservations in the workspace', async () => {
+    const store = new MemoryStore();
+    await seed(store);
+    const d = deps(store);
+    expect((await executeCampaignAction(d, createRequest({ args: { ...createRequest().args, dailyBudget: 5, currency: 'GBP' } }), CALLER, 'cur1')).ok).toBe(true);
+    const mixed = await executeCampaignAction(d, createRequest({ args: { ...createRequest().args, dailyBudget: 5, currency: 'USD' } }), CALLER, 'cur2');
+    expect(mixed.ok).toBe(false);
+    if (!mixed.ok) expect(mixed.code).toBe('currency_mismatch');
   });
 });

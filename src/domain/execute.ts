@@ -24,6 +24,7 @@ import {
   researchAcceptanceGateFromConfig,
   type ResearchAcceptanceGate,
 } from './research-acceptance.js';
+import { resolveLedgerCaps } from './ledger.js';
 import { parseVerbArgs, spendClassFor, type ParsedAdsArgs } from './verbs.js';
 import { withSpendBounds } from './spend-bounds.js';
 
@@ -294,12 +295,11 @@ async function executeOnce(
       if (args.verb === 'ads.create_campaign') {
         const account = await requireAccount(tx, request.workspaceId, args, args.platform!);
         const probaCampaignId = randomUUID();
-        const goalId = request.goalId ?? 'default';
+        const goalId = request.goalId!;
         const dailyAllocationUsd = args.dailyBudget!;
         const lifetimeAllocationUsd =
           (args as { lifetimeBudget?: number }).lifetimeBudget ?? dailyAllocationUsd;
         const storedCaps = await tx.getGoalBudgetCaps(request.workspaceId, goalId);
-        const accountDailyCapUsd = deps.config.ads.maxDailyBudget ?? Number.MAX_SAFE_INTEGER;
         const ledgerCheck = await tx.reserveGoalBudget({
           workspaceId: request.workspaceId,
           goalId,
@@ -311,15 +311,10 @@ async function executeOnce(
           currency: args.currency!,
           nowIso: deps.clock.now().toISOString(),
           isNewLiveCampaign: true,
-          caps: {
-            goalLifetimeCapUsd: storedCaps?.goalLifetimeCapUsd ?? Number.MAX_SAFE_INTEGER,
-            goalDailyCapUsd:
-              storedCaps?.goalDailyCapUsd ??
-              deps.config.ads.maxDailyBudget ??
-              Number.MAX_SAFE_INTEGER,
-            accountDailyCapUsd,
-            maxLivePerGoal: storedCaps?.maxLivePerGoal ?? 100,
-          },
+          caps: resolveLedgerCaps(
+            { ...deps.config.ads, accountDailyCap: deps.config.ads.maxDailyBudget },
+            storedCaps
+          ),
         });
         if (!ledgerCheck.ok) {
           const result = fail(ledgerCheck.code, ledgerCheck.message);
@@ -360,10 +355,14 @@ async function executeOnce(
           typeof args.dailyBudget === 'number' &&
           args.dailyBudget > existing.dailyBudget
         ) {
-          const goalId = existing.goalId ?? request.goalId ?? 'default';
+          const goalId = existing.goalId ?? request.goalId;
+          if (!goalId) {
+            const result = fail('goal_required', 'a budget increase needs the campaign goal; Ads never pools spend into a default goal');
+            await finishRejected(tx, deps, request, idempotencyKey, args, result);
+            return { kind: 'done' as const, result };
+          }
           const dailyDelta = args.dailyBudget - existing.dailyBudget;
           const storedCaps = await tx.getGoalBudgetCaps(request.workspaceId, goalId);
-          const accountDailyCapUsd = deps.config.ads.maxDailyBudget ?? Number.MAX_SAFE_INTEGER;
           const ledgerCheck = await tx.reserveGoalBudget({
             workspaceId: request.workspaceId,
             goalId,
@@ -375,15 +374,10 @@ async function executeOnce(
             currency: existing.currency,
             nowIso: deps.clock.now().toISOString(),
             isNewLiveCampaign: false,
-            caps: {
-              goalLifetimeCapUsd: storedCaps?.goalLifetimeCapUsd ?? Number.MAX_SAFE_INTEGER,
-              goalDailyCapUsd:
-                storedCaps?.goalDailyCapUsd ??
-                deps.config.ads.maxDailyBudget ??
-                Number.MAX_SAFE_INTEGER,
-              accountDailyCapUsd,
-              maxLivePerGoal: storedCaps?.maxLivePerGoal ?? 100,
-            },
+            caps: resolveLedgerCaps(
+              { ...deps.config.ads, accountDailyCap: deps.config.ads.maxDailyBudget },
+              storedCaps
+            ),
           });
           if (!ledgerCheck.ok) {
             const result = fail(ledgerCheck.code, ledgerCheck.message);

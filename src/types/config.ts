@@ -39,6 +39,10 @@ export interface AdsServiceConfig {
     maxDailyBudget: number | null;
     maxMonthlySpend: number | null;
     maxDailyBudgetCurrency: string | null;
+    /** G1 per-goal caps (ADS_GOAL_LIFETIME_CAP / ADS_GOAL_DAILY_CAP / ADS_MAX_LIVE_PER_GOAL); required in production. */
+    goalLifetimeCap?: number | null;
+    goalDailyCap?: number | null;
+    maxLivePerGoal?: number | null;
     allowTestFakes: boolean;
     /** closed (default): well-formed researchAcceptance is not treated as Hub-accepted. shape is refused in production. */
     researchAcceptanceMode: 'closed' | 'shape' | 'gateway_attested';
