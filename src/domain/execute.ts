@@ -70,6 +70,7 @@ function mappingOf(row: CampaignRecord, mapping?: ProviderMapping): AdsDomainRes
               },
             ]
           : [],
+      ...(mapping?.providerStatus ? { providerStatus: mapping.providerStatus } : {}),
       ...(deliverable
         ? {
             providerLaunch: 'deliverable_ad',

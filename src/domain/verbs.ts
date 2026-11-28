@@ -3,7 +3,7 @@ import { RequestValidationError } from '../errors.js';
 import { researchAcceptanceBindingSchema, type ResearchAcceptanceBinding } from '../protocol.js';
 import { AD_PLATFORMS, type AdsVerb } from '../types/http.js';
 import { parseAdsCreative, REDDIT_POST_ID, REDDIT_PROFILE_ID, type AdsCreative } from './creative.js';
-import { parseAdsSchedule, parseAdsTargeting, type AdsSchedule, type AdsTargeting } from './targeting.js';
+import { assertTargetingSupported, parseAdsSchedule, parseAdsTargeting, type AdsSchedule, type AdsTargeting } from './targeting.js';
 import { assertLandingPageUrl } from './url.js';
 
 export type SpendClass = 'none' | 'safety_decrease' | 'spend_increase';
@@ -133,6 +133,8 @@ export function parseVerbArgs(verb: string, raw: Record<string, unknown>): Parse
     if (parsed.data.platform !== 'reddit' && parsed.data.platform !== 'meta' && (hasCreative || parsed.data.targeting !== undefined || parsed.data.schedule !== undefined)) {
       throw new RequestValidationError('creative, targeting, and schedule are supported for reddit and meta only in this slice');
     }
+    const targeting = parseAdsTargeting(parsed.data.targeting);
+    assertTargetingSupported(parsed.data.platform, targeting);
     return {
       verb: name,
       name: parsed.data.name,
@@ -153,7 +155,7 @@ export function parseVerbArgs(verb: string, raw: Record<string, unknown>): Parse
       providerProfileId: parsed.data.providerProfileId,
       providerPostId: parsed.data.providerPostId,
       creative: hasCreative ? parseAdsCreative(parsed.data.creative) : undefined,
-      targeting: parseAdsTargeting(parsed.data.targeting),
+      targeting,
       schedule: parseAdsSchedule(parsed.data.schedule),
       researchAcceptance: parsed.data.researchAcceptance,
       researchAttestation: parsed.data.researchAttestation

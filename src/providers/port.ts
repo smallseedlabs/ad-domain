@@ -14,6 +14,8 @@ export interface ProviderMapping {
   deliverableAd?: boolean;
   clickUrlPushed?: boolean;
   missingEntities?: readonly string[];
+  /** Provider-side status right after this command (creates are always PAUSED). */
+  providerStatus?: 'PAUSED' | 'ACTIVE';
 }
 
 /**
@@ -55,6 +57,11 @@ export interface ProviderCommand {
   initiatedBy?: ActionInitiator;
 }
 
+/** Provider-ready targeting, resolved with read-only calls, or why it cannot be applied exactly. */
+export type TargetingResolution =
+  | { ok: true; providerTargeting: Record<string, unknown> }
+  | { ok: false; code: string; message: string };
+
 export interface ProviderAdapter {
   readonly name: string;
   readonly configured: boolean;
@@ -71,6 +78,11 @@ export interface ProviderAdapter {
     message?: string;
   }>;
   billingClaim(workspaceId: string, platform?: AdPlatform): Promise<AdsBillingClaim>;
+  /**
+   * Read-only: turn Ads targeting into the exact provider targeting a create would send, or refuse.
+   * Never writes. Absent = the platform needs no provider lookup (static validation is enough).
+   */
+  resolveTargeting?(workspaceId: string, targeting: import('../domain/targeting.js').AdsTargeting | undefined): Promise<TargetingResolution>;
   /** Read-only metrics pull. Must not create/pause/resume/update campaigns. */
   fetchCampaignMetrics(query: MetricsFetchQuery): Promise<MetricsFetchOutcome>;
   /**

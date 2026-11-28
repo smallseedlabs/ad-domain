@@ -13,7 +13,8 @@ import type { Logger } from '../logger.js';
 import { adsAuditEvent } from '../audit/emit.js';
 import type { AuditPublisher } from '../ports/audit-publisher.js';
 import { ADS_SERVICE_NAME } from '../types/config.js';
-import { campaignActionRequestSchema, metricsFetchRequestSchema, preflightRequestSchema, type AdsDomainResult } from '../types/http.js';
+import { campaignActionRequestSchema, campaignValidateRequestSchema, metricsFetchRequestSchema, preflightRequestSchema, type AdsDomainResult } from '../types/http.js';
+import { validateCampaign } from '../domain/validate.js';
 import { executeCampaignAction, type ExecuteDeps } from '../domain/execute.js';
 import { executeMetricsFetch } from '../domain/analytics.js';
 import { buildPreflightReport } from '../domain/preflight.js';
@@ -123,6 +124,25 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.status(500).send(errorBody('invalid_response', 'preflight report failed contract validation'));
     }
     return reply.status(200).send(checked.data);
+  });
+
+  // Read-only: would this create (or targeting) be applied exactly? No provider writes, no ledger.
+  app.post('/v1/campaign-validate', async (request, reply) => {
+    const callerOrReply = await authenticate(deps, request, reply);
+    if (!('issuer' in callerOrReply)) return callerOrReply;
+    const caller = callerOrReply;
+    if (!limiter.allow(`${caller.issuer}\n${caller.subject}`)) {
+      return reply.status(429).send(errorBody('rate_limited', 'caller exceeded the request rate limit'));
+    }
+    const parsed = campaignValidateRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send(errorBody('invalid_request', parsed.error.issues[0]?.message ?? 'invalid request'));
+    }
+    if (caller.workspaceId && caller.workspaceId !== parsed.data.workspaceId) {
+      return deny(deps, request, reply, 403, 'workspace_mismatch', 'workspace in the body does not match the caller identity', parsed.data.workspaceId);
+    }
+    const result = await validateCampaign(deps.provider, parsed.data);
+    return reply.status(result.ok ? 200 : 422).send(result.ok ? result : errorBody(result.code, result.message));
   });
 
   app.post('/v1/campaign-actions', async (request, reply) => {

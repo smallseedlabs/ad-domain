@@ -59,11 +59,16 @@ export const adsTargetingSchema = z
     locations: z.array(z.enum(REDDIT_LOCATIONS)).max(2).optional(),
     gender: z.enum(REDDIT_GENDERS).optional(),
     languages: z.array(z.enum(REDDIT_LANGUAGES)).max(21).optional(),
+    ageMin: z.number().int().min(18).max(65).optional(),
+    ageMax: z.number().int().min(18).max(65).optional(),
     expandTargeting: z.boolean().optional(),
     customAudienceIds: z.array(z.string().min(1).max(128)).max(100).optional(),
     excludedCustomAudienceIds: z.array(z.string().min(1).max(128)).max(100).optional(),
   })
-  .strict();
+  .strict()
+  .refine((t) => t.ageMin === undefined || t.ageMax === undefined || t.ageMax >= t.ageMin, {
+    message: 'targeting.ageMax must be >= targeting.ageMin',
+  });
 
 export const adsScheduleSchema = z
   .object({
@@ -366,3 +371,80 @@ export function toRedditScheduleFields(schedule: AdsSchedule | undefined): {
   }
   return out;
 }
+
+/**
+ * Targeting fields each platform's adapter actually sends to the provider. A field outside this
+ * list would be dropped on the way to the provider, so a request carrying it is refused instead:
+ * approved targeting is never silently narrowed.
+ */
+export const TARGETING_FIELDS_BY_PLATFORM: Readonly<Record<'meta' | 'reddit', readonly (keyof AdsTargeting)[]>> = {
+  meta: ['geolocations', 'interests', 'ageMin', 'ageMax', 'languages', 'gender'],
+  // `platforms` is admin-only on the Reddit Ads API and is never forwarded.
+  reddit: [
+    'communities',
+    'excludedCommunities',
+    'geolocations',
+    'excludedGeolocations',
+    'interests',
+    'keywords',
+    'excludedKeywords',
+    'locations',
+    'gender',
+    'languages',
+    'expandTargeting',
+    'customAudienceIds',
+    'excludedCustomAudienceIds',
+  ],
+};
+
+/** Refuses targeting the platform cannot honour exactly (fields it would drop, interests it cannot map). */
+export function assertTargetingSupported(platform: string | undefined, targeting: AdsTargeting | undefined): void {
+  if (!targeting) return;
+  if (platform !== 'meta' && platform !== 'reddit') return;
+  const allowed = new Set<string>(TARGETING_FIELDS_BY_PLATFORM[platform]);
+  const unsupported = Object.keys(targeting).filter((k) => targeting[k as keyof AdsTargeting] !== undefined && !allowed.has(k));
+  if (unsupported.length > 0) {
+    throw new RequestValidationError(
+      `targeting.${unsupported.join(', targeting.')} cannot be applied on ${platform}; supported fields: ${[...allowed].join(', ')}. Remove it or change the plan; Ads never drops approved targeting.`
+    );
+  }
+  if (platform === 'meta' && targeting.geolocations) {
+    const bad = targeting.geolocations.filter((g) => !/^[A-Za-z]{2}$/.test(g.trim()));
+    if (bad.length > 0) {
+      throw new RequestValidationError(`targeting.geolocations on meta must be ISO-2 country codes; not usable: ${bad.join(', ')}`);
+    }
+  }
+  if (platform === 'reddit' && targeting.interests && targeting.interests.length > 0) {
+    const unmapped = targeting.interests.filter((i) => !normalizeRedditInterests([i]));
+    if (unmapped.length > 0) {
+      throw new RequestValidationError(
+        `targeting.interests not available on reddit: ${unmapped.join(', ')}. Use Reddit interest ids (e.g. technology_v3) or remove them.`
+      );
+    }
+  }
+}
+
+/** Meta locale search terms for the shared language codes (Meta targets locales, not ISO codes). */
+export const META_LANGUAGE_NAMES: Readonly<Record<(typeof REDDIT_LANGUAGES)[number], string>> = {
+  AR: 'Arabic',
+  CS: 'Czech',
+  DA: 'Danish',
+  DE: 'German',
+  EL: 'Greek',
+  EN: 'English',
+  ES: 'Spanish',
+  FI: 'Finnish',
+  FR: 'French',
+  HU: 'Hungarian',
+  IT: 'Italian',
+  JA: 'Japanese',
+  KO: 'Korean',
+  NL: 'Dutch',
+  NO: 'Norwegian',
+  PL: 'Polish',
+  PT: 'Portuguese',
+  RO: 'Romanian',
+  SV: 'Swedish',
+  VI: 'Vietnamese',
+  ZH: 'Chinese',
+};

@@ -45,6 +45,19 @@ export const preflightRequestSchema = z
   .strict();
 export type PreflightRequest = z.infer<typeof preflightRequestSchema>;
 
+export const campaignValidateRequestSchema = z
+  .object({
+    workspaceId: z.string().min(1).max(256),
+    userId: z.uuid(),
+    goalId: z.uuid().optional(),
+    args: z.record(z.string(), z.unknown()).optional(),
+    platform: z.enum(AD_PLATFORMS).optional(),
+    targeting: z.unknown().optional(),
+  })
+  .strict()
+  .refine((b) => b.args !== undefined || b.platform !== undefined, { message: 'args or platform is required' });
+export type CampaignValidateRequest = z.infer<typeof campaignValidateRequestSchema>;
+
 export const metricsFetchRequestSchema = z
   .object({
     traceId: z.uuid(),

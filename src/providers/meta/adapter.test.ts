@@ -55,6 +55,7 @@ describe('MetaAdsAdapter', () => {
         launchKind: 'deliverable_ad',
         deliverableAd: true,
         clickUrlPushed: true,
+        providerStatus: 'PAUSED',
       },
     });
     expect(http.calls[2]!.url).toContain('/act_123/adimages');
@@ -269,9 +270,9 @@ describe('MetaAdsAdapter', () => {
     const http = new ScriptedHttpTransport([
       { status: 200, body: { id: 'act_123', account_status: 1 } },
       { status: 200, body: { data: [{ id: 'page_1', name: 'SmallSeed' }] } },
+      { status: 200, body: { data: [{ id: '6003139266461', name: 'SaaS' }] } },
       { status: 400, body: { error: { code: 3, message: '(#3) Application does not have the capability to make this API call.' } } },
       { status: 200, body: { id: 'meta_cmp_dev' } },
-      { status: 200, body: { data: [{ id: '6003139266461', name: 'SaaS' }] } },
       { status: 200, body: { id: 'meta_set_dev' } },
       { status: 200, body: { id: 'meta_cr_dev' } },
       { status: 200, body: { id: 'meta_ad_dev' } },
