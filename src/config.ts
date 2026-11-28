@@ -202,6 +202,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdsServiceConf
 
   const maxDailyBudget = envOptionalNumber(env, 'ADS_MAX_DAILY_BUDGET');
   const maxMonthlySpend = envOptionalNumber(env, 'ADS_MAX_MONTHLY_SPEND');
+  const goalLifetimeCap = envOptionalNumber(env, 'ADS_GOAL_LIFETIME_CAP');
+  const goalDailyCap = envOptionalNumber(env, 'ADS_GOAL_DAILY_CAP');
+  const maxLivePerGoalRaw = envOptionalNumber(env, 'ADS_MAX_LIVE_PER_GOAL');
+  const maxLivePerGoal = maxLivePerGoalRaw === null ? null : Math.floor(maxLivePerGoalRaw);
 
   if (nodeEnv === 'production') {
     if (!databaseUrl) throw new ConfigError('DATABASE_URL or DATABASE_URL_FILE is required when NODE_ENV=production');
@@ -212,6 +216,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdsServiceConf
     }
     if (maxMonthlySpend === null || maxMonthlySpend <= 0) {
       throw new ConfigError('ADS_MAX_MONTHLY_SPEND (> 0) is required when NODE_ENV=production');
+    }
+    if (goalLifetimeCap === null || goalDailyCap === null || maxLivePerGoal === null || maxLivePerGoal < 1) {
+      throw new ConfigError('ADS_GOAL_LIFETIME_CAP, ADS_GOAL_DAILY_CAP and ADS_MAX_LIVE_PER_GOAL (>= 1) are required when NODE_ENV=production');
     }
   }
 
@@ -269,6 +276,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdsServiceConf
       maxDailyBudget,
       maxMonthlySpend,
       maxDailyBudgetCurrency,
+      goalLifetimeCap,
+      goalDailyCap,
+      maxLivePerGoal,
       allowTestFakes,
       researchAcceptanceMode,
     },

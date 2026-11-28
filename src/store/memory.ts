@@ -145,6 +145,13 @@ export class MemoryStore implements AdsStore {
             !releasedCampaigns.has(`${e.campaignId ?? ''}\n${e.idempotencyKey}`)
         );
 
+        if (activeReservations.some((e) => e.currency && e.currency !== input.currency)) {
+          return {
+            ok: false,
+            code: 'currency_mismatch',
+            message: `Workspace has live reservations in another currency than ${input.currency}; Ads never adds amounts across currencies.`,
+          };
+        }
         const goalReservedLifetimeUsd = activeReservations
           .filter((e) => e.goalId === input.goalId)
           .reduce((sum, e) => sum + e.amountUsd, 0);

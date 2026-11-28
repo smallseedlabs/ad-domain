@@ -403,10 +403,16 @@ export class RedditAdsAdapter implements ProviderAdapter {
     }
 
     const extArgs = command.args as typeof command.args & { conversionSignalVerified?: boolean };
-    const launchStatus =
-      process.env.AUTO_ACTIVATE_ON_LAUNCH === 'true' && Boolean(command.args.approvalToken)
-        ? 'ACTIVE'
-        : 'PAUSED';
+    // G1: always create PAUSED with a lifetime spend cap and an end date. Activation happens only through
+    // ads.resume_campaign after a separate, human-approved command.
+    const launchStatus = 'PAUSED' as const;
+    if (typeof command.args.lifetimeBudget !== 'number' || !(command.args.lifetimeBudget > 0) || !command.args.schedule?.endTime) {
+      return {
+        kind: 'refused',
+        code: 'missing_spend_cap',
+        message: 'lifetimeBudget (spend cap) and schedule.endTime are required; Ads never creates an uncapped or open-ended Reddit campaign.',
+      };
+    }
 
     const created = await this.client.createCampaign(this.reddit.adAccountId, {
       name: command.args.name,
@@ -416,9 +422,7 @@ export class RedditAdsAdapter implements ProviderAdapter {
         conversionSignalVerified: extArgs.conversionSignalVerified,
       }),
       funding_instrument_id: servable.id,
-      ...(typeof command.args.lifetimeBudget === 'number'
-        ? { spend_cap: toMicros(command.args.lifetimeBudget) }
-        : {}),
+      spend_cap: toMicros(command.args.lifetimeBudget),
     });
     if (created.kind !== 'ok') {
       return httpKindToOutcome(created.kind, created.message) ?? { kind: 'refused', code: 'provider_refused', message: created.message };
