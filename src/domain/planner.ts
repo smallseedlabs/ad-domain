@@ -109,7 +109,7 @@ export function planCampaign(input: PlannerInput): PlannerResult {
 
   const durationDays = Math.min(30, Math.max(1, Math.round(input.durationDays ?? 7)));
 
-  let platforms = [...input.platforms];
+  const platforms = [...input.platforms];
 
   // The brain decides the cell count. This calculator only honours an explicit request, else one cell per platform.
   let cells = platforms.length;
