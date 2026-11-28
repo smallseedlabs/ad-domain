@@ -64,6 +64,13 @@ const createArgsSchema = z
   })
   .strict();
 
+/**
+ * The same create contract, checked BEFORE the operator approves (campaign-validate): the research
+ * binding is attached by the gateway only when the approved create executes, and the research gate
+ * still enforces it then. Every provider-facing field is held to exactly the same rules.
+ */
+const preApprovalCreateArgsSchema = createArgsSchema.partial({ researchAcceptance: true });
+
 const updateArgsSchema = z
   .object({
     probaCampaignId: z.string().min(1).max(128),
@@ -110,13 +117,13 @@ export interface ParsedAdsArgs {
   researchAttestation?: ResearchAttestation;
 }
 
-export function parseVerbArgs(verb: string, raw: Record<string, unknown>): ParsedAdsArgs {
+export function parseVerbArgs(verb: string, raw: Record<string, unknown>, options: { preApproval?: boolean } = {}): ParsedAdsArgs {
   if (typeof raw.providerCampaignId === 'string' || typeof raw.providerAdId === 'string') {
     throw new RequestValidationError('pass probaCampaignId only; provider resource ids are mapped by this domain');
   }
   const name = canonicalVerb(verb);
   if (name === 'ads.create_campaign') {
-    const parsed = createArgsSchema.safeParse(raw);
+    const parsed = (options.preApproval ? preApprovalCreateArgsSchema : createArgsSchema).safeParse(raw);
     if (!parsed.success) throw new RequestValidationError(parsed.error.issues[0]?.message ?? 'invalid create args');
     const hasPost = Boolean(parsed.data.providerPostId);
     const hasCreative = parsed.data.creative !== undefined;

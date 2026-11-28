@@ -26,7 +26,7 @@ export async function validateCampaign(
   let targeting: AdsTargeting | undefined;
   try {
     if (input.args) {
-      const parsed = parseVerbArgs('ads.create_campaign', input.args);
+      const parsed = parseVerbArgs('ads.create_campaign', input.args, { preApproval: true });
       platform = parsed.platform;
       targeting = parsed.targeting;
     } else {
