@@ -91,7 +91,7 @@ describe('H0-07 production budget caps and metricsSync decoupling', () => {
 
     const caps = { ADS_MAX_DAILY_BUDGET: '100', ADS_MAX_MONTHLY_SPEND: '1000' };
     expect(() => loadConfig({ ...prodBase, ...caps })).toThrow(/ADS_GOAL_LIFETIME_CAP/);
-    const ok = loadConfig({ ...prodBase, ...caps, ADS_GOAL_LIFETIME_CAP: '150', ADS_GOAL_DAILY_CAP: '20', ADS_MAX_LIVE_PER_GOAL: '3' });
+    const ok = loadConfig({ ...prodBase, ...caps, ADS_GOAL_LIFETIME_CAP: '150', ADS_GOAL_DAILY_CAP: '20', ADS_MAX_LIVE_PER_GOAL: '3', ADS_METRICS_SYNC_ENABLED: 'true' });
     expect(ok.ads.maxDailyBudget).toBe(100);
     expect(ok.ads.maxMonthlySpend).toBe(1000);
     expect(ok.ads.goalLifetimeCap).toBe(150);
@@ -100,10 +100,17 @@ describe('H0-07 production budget caps and metricsSync decoupling', () => {
   it('G1: production refuses to boot without per-goal caps', () => {
     const caps = { ADS_MAX_DAILY_BUDGET: '100', ADS_MAX_MONTHLY_SPEND: '1000' };
     for (const missing of ['ADS_GOAL_LIFETIME_CAP', 'ADS_GOAL_DAILY_CAP', 'ADS_MAX_LIVE_PER_GOAL']) {
-      const env: Record<string, string> = { ...prodBase, ...caps, ADS_GOAL_LIFETIME_CAP: '150', ADS_GOAL_DAILY_CAP: '20', ADS_MAX_LIVE_PER_GOAL: '3' };
+      const env: Record<string, string> = { ...prodBase, ...caps, ADS_GOAL_LIFETIME_CAP: '150', ADS_GOAL_DAILY_CAP: '20', ADS_MAX_LIVE_PER_GOAL: '3', ADS_METRICS_SYNC_ENABLED: 'true' };
       delete env[missing];
       expect(() => loadConfig(env)).toThrow(/ADS_GOAL_LIFETIME_CAP/);
     }
+  });
+
+  it('G1: production refuses to boot with metrics sync (and so the watchdog) off', () => {
+    const caps = { ADS_MAX_DAILY_BUDGET: '100', ADS_MAX_MONTHLY_SPEND: '1000', ADS_GOAL_LIFETIME_CAP: '150', ADS_GOAL_DAILY_CAP: '20', ADS_MAX_LIVE_PER_GOAL: '3' };
+    expect(() => loadConfig({ ...prodBase, ...caps })).toThrow(/ADS_METRICS_SYNC_ENABLED=true is required/);
+    expect(() => loadConfig({ ...prodBase, ...caps, ADS_METRICS_SYNC_ENABLED: 'false' })).toThrow(/ADS_METRICS_SYNC_ENABLED=true is required/);
+    expect(loadConfig({ ...prodBase, ...caps, ADS_METRICS_SYNC_ENABLED: 'true' }).metricsSync.enabled).toBe(true);
   });
 
   it('allows ADS_METRICS_SYNC_ENABLED=true without REDDIT_ADS_ENABLED=true (Meta-only deployments)', () => {
