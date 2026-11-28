@@ -49,6 +49,8 @@ function createCommand(overrides: Partial<ProviderCommand> = {}): ProviderComman
       name: 'probe',
       landingPageUrl: FIXTURE_LANDING_PAGE_URL,
       dailyBudget: 12,
+      lifetimeBudget: 84,
+      schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
       currency: 'USD',
       platform: 'reddit',
       targeting: { geolocations: ['US'] },
@@ -128,12 +130,13 @@ describe('RedditAdsAdapter [injected-http]', () => {
           name: 'probe',
           landingPageUrl: FIXTURE_LANDING_PAGE_URL,
           dailyBudget: 12,
+          lifetimeBudget: 84,
           currency: 'USD',
           platform: 'reddit',
           providerAccountId: ACCOUNT,
           creative: { ...FIXTURE_CREATIVE },
           targeting: { communities: ['aww'], platforms: ['DESKTOP'] },
-          schedule: { startTime: '2026-11-09T00:00:00.000Z', windows: [{ startDay: 1, endDay: 5, startHour: 10, endHour: 18 }] },
+          schedule: { startTime: '2026-11-09T00:00:00.000Z', endTime: '2026-11-16T00:00:00.000Z', windows: [{ startDay: 1, endDay: 5, startHour: 10, endHour: 18 }] },
           researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
         },
       })
@@ -193,7 +196,7 @@ describe('RedditAdsAdapter [injected-http]', () => {
     const groupBody = JSON.parse(http.calls[3]!.body ?? '{}') as {
       data: { goal_type: string; bid_type: string; conversion_pixel_id?: string };
     };
-    expect(groupBody.data.goal_type).toBe('DAILY_SPEND');
+    expect(groupBody.data.goal_type).toBe('LIFETIME_SPEND'); // G1: always capped
     expect(groupBody.data.bid_type).toBe('CPC');
     expect(groupBody.data.conversion_pixel_id).toBe(PIXEL);
     const adBody = JSON.parse(http.calls[4]!.body ?? '{}') as {
@@ -216,6 +219,8 @@ describe('RedditAdsAdapter [injected-http]', () => {
           name: 'probe',
           landingPageUrl: FIXTURE_LANDING_PAGE_URL,
           dailyBudget: 12,
+          lifetimeBudget: 84,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'USD',
           platform: 'reddit',
           targeting: { geolocations: ['US'] },
@@ -239,6 +244,8 @@ describe('RedditAdsAdapter [injected-http]', () => {
           name: 'probe',
           landingPageUrl: FIXTURE_LANDING_PAGE_URL,
           dailyBudget: 12,
+          lifetimeBudget: 84,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'USD',
           platform: 'reddit',
           targeting: { geolocations: ['US'] },
@@ -276,6 +283,8 @@ describe('RedditAdsAdapter [injected-http]', () => {
           name: 'probe',
           landingPageUrl: FIXTURE_LANDING_PAGE_URL,
           dailyBudget: 12,
+          lifetimeBudget: 84,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'USD',
           platform: 'reddit',
           targeting: { geolocations: ['US'] },
@@ -324,6 +333,8 @@ describe('RedditAdsAdapter [injected-http]', () => {
           name: 'probe',
           landingPageUrl: FIXTURE_LANDING_PAGE_URL,
           dailyBudget: 12,
+          lifetimeBudget: 84,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'USD',
           platform: 'reddit',
           targeting: { geolocations: ['US'] },
@@ -365,6 +376,8 @@ describe('RedditAdsAdapter [injected-http]', () => {
           name: 'probe',
           landingPageUrl: FIXTURE_LANDING_PAGE_URL,
           dailyBudget: 12,
+          lifetimeBudget: 84,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'USD',
           platform: 'reddit',
           targeting: { geolocations: ['US'] },
@@ -494,6 +507,8 @@ describe('RedditAdsAdapter [injected-http]', () => {
           name: 'H0-04 Targeted',
           platform: 'reddit',
           dailyBudget: 10,
+          lifetimeBudget: 70,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'USD',
           landingPageUrl: FIXTURE_LANDING_PAGE_URL,
           providerPostId: FIXTURE_PROVIDER_POST_ID,
@@ -590,6 +605,8 @@ describe('RedditAdsAdapter [injected-http]', () => {
           name: 'Low Budget Campaign',
           platform: 'reddit',
           dailyBudget: 3,
+          lifetimeBudget: 21,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'GBP',
           landingPageUrl: FIXTURE_LANDING_PAGE_URL,
           providerPostId: FIXTURE_PROVIDER_POST_ID,
@@ -621,6 +638,8 @@ describe('RedditAdsAdapter [injected-http]', () => {
           name: 'Small Seed Lab — Discord signups',
           platform: 'reddit',
           dailyBudget: 5,
+          lifetimeBudget: 35,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'GBP',
           landingPageUrl: FIXTURE_LANDING_PAGE_URL,
           providerPostId: FIXTURE_PROVIDER_POST_ID,
@@ -684,6 +703,8 @@ describe('RedditAdsAdapter [injected-http]', () => {
           platform: 'reddit',
           targeting: { geolocations: ['US'] },
           dailyBudget: 5,
+          lifetimeBudget: 35,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'GBP',
           landingPageUrl: FIXTURE_LANDING_PAGE_URL,
           creative: {

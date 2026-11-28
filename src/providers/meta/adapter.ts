@@ -5,7 +5,12 @@ import type { MetricsFetchOutcome, MetricsFetchQuery } from '../metrics.js';
 import type { ProviderAdapter, ProviderCommand, ProviderOutcome } from '../port.js';
 import { resolveMetaObjective } from '../../domain/objectives.js';
 
-export const META_GRAPH_API_BASE = 'https://graph.facebook.com/v21.0';
+/**
+ * Marketing API v21.0 expired on 9 Sep 2025 and v24.0 on 10 Nov 2026; Meta refuses ads calls on an
+ * expired version. v26.0 (released 29 Jul 2026) has no expiry date yet. Source:
+ * https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog/versions
+ */
+export const META_GRAPH_API_BASE = 'https://graph.facebook.com/v26.0';
 
 export interface MetaAdapterConfig {
   accessToken: string;
@@ -20,7 +25,7 @@ function normAccountId(id: string): string {
 }
 
 /**
- * Meta Marketing API v21.0 adapter behind `ProviderAdapter`.
+ * Meta Marketing API v26.0 adapter behind `ProviderAdapter`.
  * Supports IMAGE and VIDEO creatives, full campaign -> adset -> adcreative -> ad launch,
  * budget updates, pause/resume, billing preflight, and Insights metrics pulls.
  */
@@ -240,10 +245,15 @@ export class MetaAdsAdapter implements ProviderAdapter {
       };
     }
 
-    const launchStatus =
-      process.env.AUTO_ACTIVATE_ON_LAUNCH === 'true' && Boolean(extendedArgs.approvalToken)
-        ? 'ACTIVE'
-        : 'PAUSED';
+    // G1: always create PAUSED with lifetime_budget + end_time. Activation only via ads.resume_campaign.
+    const launchStatus = 'PAUSED' as const;
+    if (!hasLifetimeBudget || !args.schedule?.endTime) {
+      return {
+        kind: 'refused',
+        code: 'missing_spend_cap',
+        message: 'lifetimeBudget (spend cap) and schedule.endTime are required; Ads never creates an uncapped or open-ended Meta campaign.',
+      };
+    }
 
     const campRes = await this.post(`${this.accountId}/campaigns`, {
       name: args.name,
@@ -262,14 +272,11 @@ export class MetaAdsAdapter implements ProviderAdapter {
     }
 
     const bidStrategy = args.bidStrategy ?? 'LOWEST_COST_WITHOUT_CAP';
-    const budgetFields = hasLifetimeBudget
-      ? {
-          lifetime_budget: Math.round((extendedArgs.lifetimeBudget as number) * 100),
-          ...(args.schedule?.endTime ? { end_time: args.schedule.endTime } : {}),
-        }
-      : {
-          daily_budget: Math.round((args.dailyBudget as number) * 100),
-        };
+    const budgetFields = {
+      lifetime_budget: Math.round((extendedArgs.lifetimeBudget as number) * 100),
+      ...(args.schedule?.startTime ? { start_time: args.schedule.startTime } : {}),
+      end_time: args.schedule.endTime,
+    };
 
     const rawTargeting = (args.targeting ?? {}) as Record<string, unknown>;
     const rawInterests = Array.isArray(rawTargeting.interests)
@@ -403,6 +410,9 @@ export class MetaAdsAdapter implements ProviderAdapter {
     if (res.kind === 'timeout') return { kind: 'refused', code: 'provider_unavailable', message: 'Meta insights timed out' };
     if (res.status === 401 || res.status === 403) return { kind: 'refused', code: 'provider_unauthorized', message: 'Meta token unauthorized' };
     if (res.status >= 400) return { kind: 'refused', code: 'provider_unavailable', message: this.errMsg(res.body, res.status) };
+    // Insights amounts are in the ad account's currency (e.g. GBP). Never label them USD.
+    const currency = await this.accountCurrency();
+    if (!currency) return { kind: 'refused', code: 'provider_unavailable', message: 'Meta ad account currency unavailable' };
 
     const rows = Array.isArray((res.body as { data?: unknown[] } | null)?.data)
       ? ((res.body as { data: Array<Record<string, unknown>> }).data)
@@ -427,7 +437,7 @@ export class MetaAdsAdapter implements ProviderAdapter {
               spend: 0,
               conversions: 0,
             },
-            currency: 'USD',
+            currency,
             fetchedAt: query.fetchedAt,
             timezone: query.timezone,
             revision: 0,
@@ -459,7 +469,7 @@ export class MetaAdsAdapter implements ProviderAdapter {
             conversions,
             ...(r.reach !== undefined ? { reach: Number(r.reach) || 0 } : {}),
           },
-          currency: 'USD',
+          currency,
           fetchedAt: query.fetchedAt,
           timezone: query.timezone,
           revision: 0,
@@ -468,6 +478,16 @@ export class MetaAdsAdapter implements ProviderAdapter {
       quarantined: [],
       pages: 1,
     };
+  }
+
+  private currencyCache: string | undefined;
+
+  private async accountCurrency(): Promise<string | undefined> {
+    if (this.currencyCache) return this.currencyCache;
+    const res = await this.get(`${this.accountId}?fields=currency`);
+    const raw = res.kind === 'response' && res.status < 400 ? (res.body as { currency?: unknown } | null)?.currency : undefined;
+    if (typeof raw === 'string' && /^[A-Za-z]{3}$/.test(raw)) this.currencyCache = raw.toUpperCase();
+    return this.currencyCache;
   }
 
   private async get(path: string): Promise<{ kind: 'response'; status: number; body: unknown } | { kind: 'timeout'; status: 0; body: null }> {
