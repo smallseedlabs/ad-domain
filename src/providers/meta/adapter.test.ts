@@ -15,6 +15,8 @@ function createCommand(overrides: Partial<ProviderCommand> = {}): ProviderComman
       name: 'Proba Meta Launch',
       landingPageUrl: 'https://smallseedlabs.co.uk/',
       dailyBudget: 15,
+      lifetimeBudget: 105,
+      schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
       currency: 'USD',
       platform: 'meta',
       targeting: { geolocations: ['US'] },
@@ -81,6 +83,8 @@ describe('MetaAdsAdapter', () => {
           name: 'Video Launch',
           landingPageUrl: 'https://smallseedlabs.co.uk/',
           dailyBudget: 20,
+          lifetimeBudget: 140,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'USD',
           platform: 'meta',
           targeting: { geolocations: ['US'] },
@@ -169,6 +173,8 @@ describe('MetaAdsAdapter', () => {
           name: 'Orphan Check',
           landingPageUrl: 'https://smallseedlabs.co.uk/',
           dailyBudget: 10,
+          lifetimeBudget: 70,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'GBP',
           platform: 'meta',
           targeting: { geolocations: ['GB'] },
@@ -193,6 +199,8 @@ describe('MetaAdsAdapter', () => {
           name: 'No Geo',
           landingPageUrl: 'https://smallseedlabs.co.uk/',
           dailyBudget: 15,
+          lifetimeBudget: 105,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'USD',
           platform: 'meta',
           creative: { type: 'TEXT', headline: 'Hi', body: 'Body', textFormat: 'PLAIN_TEXT' },
@@ -279,6 +287,8 @@ describe('MetaAdsAdapter', () => {
           name: 'Cell 1 — SaaS Founders',
           landingPageUrl: 'https://smallseedlabs.co.uk/',
           dailyBudget: 8,
+          lifetimeBudget: 56,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'GBP',
           platform: 'meta',
           targeting: { geolocations: ['GB'], interests: ['SaaS'], ageMin: 24, ageMax: 55 } as never,
@@ -336,5 +346,62 @@ describe('MetaAdsAdapter', () => {
       kind: 'ok',
       observations: [{ platform: 'meta', metrics: { impressions: 0, clicks: 0, spend: 0, conversions: 0 } }],
     });
+  });
+});
+
+describe('G1 invariant: Meta creates are PAUSED, capped and end-dated', () => {
+  const okScript = () =>
+    new ScriptedHttpTransport([
+      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { data: [{ id: 'page_1' }] } },
+      { status: 200, body: { images: { a: { hash: 'h1' } } } },
+      { status: 200, body: { id: 'meta_cmp_9' } },
+      { status: 200, body: { id: 'meta_set_9' } },
+      { status: 200, body: { id: 'meta_cr_9' } },
+      { status: 200, body: { id: 'meta_ad_9' } },
+    ]);
+  const args = {
+    verb: 'ads.create_campaign' as const,
+    name: 'Capped',
+    landingPageUrl: 'https://smallseedlabs.co.uk/',
+    dailyBudget: 3,
+    currency: 'GBP',
+    platform: 'meta' as const,
+    approvalToken: 'tok-0123456789abcdef',
+    targeting: { geolocations: ['GB'] },
+    creative: { type: 'IMAGE' as const, headline: 'h', body: 'b', mediaUrl: 'https://smallseedlabs.co.uk/a.png' },
+  };
+
+  it('refuses a create without lifetimeBudget/end date and never calls /campaigns, even with AUTO_ACTIVATE_ON_LAUNCH=true', async () => {
+    process.env.AUTO_ACTIVATE_ON_LAUNCH = 'true';
+    try {
+      const http = okScript();
+      const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: '123' }, http);
+      const out = await adapter.mutate(createCommand({ args }));
+      expect(out).toMatchObject({ kind: 'refused', code: 'missing_spend_cap' });
+      expect(http.calls.some((c) => c.url.includes('/campaigns'))).toBe(false);
+    } finally {
+      delete process.env.AUTO_ACTIVATE_ON_LAUNCH;
+    }
+  });
+
+  it('creates campaign, ad set and ad PAUSED with lifetime_budget and end_time even with AUTO_ACTIVATE_ON_LAUNCH=true', async () => {
+    process.env.AUTO_ACTIVATE_ON_LAUNCH = 'true';
+    try {
+      const http = okScript();
+      const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: '123' }, http);
+      const out = await adapter.mutate(
+        createCommand({ args: { ...args, lifetimeBudget: 15, schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-06T00:00:00Z' } } })
+      );
+      expect(out.kind).toBe('success');
+      const bodies = http.calls.filter((c) => c.method === 'POST').map((c) => JSON.parse(c.body ?? '{}'));
+      for (const b of bodies.filter((x) => 'status' in x)) expect(b.status).toBe('PAUSED');
+      const adset = bodies.find((b) => 'lifetime_budget' in b);
+      expect(adset?.lifetime_budget).toBe(1500);
+      expect(adset?.end_time).toBe('2026-12-06T00:00:00Z');
+      expect(bodies.some((b) => 'daily_budget' in b)).toBe(false);
+    } finally {
+      delete process.env.AUTO_ACTIVATE_ON_LAUNCH;
+    }
   });
 });

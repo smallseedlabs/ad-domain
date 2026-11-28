@@ -25,6 +25,7 @@ import {
   type ResearchAcceptanceGate,
 } from './research-acceptance.js';
 import { parseVerbArgs, spendClassFor, type ParsedAdsArgs } from './verbs.js';
+import { withSpendBounds } from './spend-bounds.js';
 
 export interface ExecuteDeps {
   config: AdsServiceConfig;
@@ -170,7 +171,8 @@ async function executeOnce(
   if (caller.workspaceId && caller.workspaceId !== request.workspaceId) {
     throw new WorkspaceScopeError();
   }
-  const args = parseVerbArgs(request.verb, request.args);
+  // G1: creates always carry a lifetime cap and an end date (spend-bounds.ts).
+  const args = withSpendBounds(parseVerbArgs(request.verb, request.args), deps.clock.now());
   if (args.verb === 'ads.create_campaign' && !request.goalId) {
     throw new RequestValidationError(
       'goalId is required on ads.create_campaign so research acceptance can be bound; Ads does not invent a goal'

@@ -240,10 +240,15 @@ export class MetaAdsAdapter implements ProviderAdapter {
       };
     }
 
-    const launchStatus =
-      process.env.AUTO_ACTIVATE_ON_LAUNCH === 'true' && Boolean(extendedArgs.approvalToken)
-        ? 'ACTIVE'
-        : 'PAUSED';
+    // G1: always create PAUSED with lifetime_budget + end_time. Activation only via ads.resume_campaign.
+    const launchStatus = 'PAUSED' as const;
+    if (!hasLifetimeBudget || !args.schedule?.endTime) {
+      return {
+        kind: 'refused',
+        code: 'missing_spend_cap',
+        message: 'lifetimeBudget (spend cap) and schedule.endTime are required; Ads never creates an uncapped or open-ended Meta campaign.',
+      };
+    }
 
     const campRes = await this.post(`${this.accountId}/campaigns`, {
       name: args.name,
@@ -262,14 +267,11 @@ export class MetaAdsAdapter implements ProviderAdapter {
     }
 
     const bidStrategy = args.bidStrategy ?? 'LOWEST_COST_WITHOUT_CAP';
-    const budgetFields = hasLifetimeBudget
-      ? {
-          lifetime_budget: Math.round((extendedArgs.lifetimeBudget as number) * 100),
-          ...(args.schedule?.endTime ? { end_time: args.schedule.endTime } : {}),
-        }
-      : {
-          daily_budget: Math.round((args.dailyBudget as number) * 100),
-        };
+    const budgetFields = {
+      lifetime_budget: Math.round((extendedArgs.lifetimeBudget as number) * 100),
+      ...(args.schedule?.startTime ? { start_time: args.schedule.startTime } : {}),
+      end_time: args.schedule.endTime,
+    };
 
     const rawTargeting = (args.targeting ?? {}) as Record<string, unknown>;
     const rawInterests = Array.isArray(rawTargeting.interests)
