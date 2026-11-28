@@ -28,6 +28,8 @@ export const campaignActionRequestSchema = z
     commandId: z.string().min(1).max(128).optional(),
     /** user (default): the owner approved this action; policy: an owner-delegated action policy. */
     initiatedBy: z.enum(['user', 'policy', 'system']).optional(),
+    goalLifetimeCap: z.number().positive().optional(),
+    goalDailyCap: z.number().positive().optional(),
   })
   .strict();
 export type CampaignActionRequest = z.infer<typeof campaignActionRequestSchema>;
