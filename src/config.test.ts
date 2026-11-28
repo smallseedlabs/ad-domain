@@ -99,11 +99,13 @@ describe('H0-07 production budget caps and metricsSync decoupling', () => {
 
   it('G1: production refuses to boot without per-goal caps', () => {
     const caps = { ADS_MAX_DAILY_BUDGET: '100', ADS_MAX_MONTHLY_SPEND: '1000' };
-    for (const missing of ['ADS_GOAL_LIFETIME_CAP', 'ADS_GOAL_DAILY_CAP', 'ADS_MAX_LIVE_PER_GOAL']) {
-      const env: Record<string, string> = { ...prodBase, ...caps, ADS_GOAL_LIFETIME_CAP: '150', ADS_GOAL_DAILY_CAP: '20', ADS_MAX_LIVE_PER_GOAL: '3', ADS_METRICS_SYNC_ENABLED: 'true' };
+    for (const missing of ['ADS_GOAL_LIFETIME_CAP', 'ADS_GOAL_DAILY_CAP']) {
+      const env: Record<string, string> = { ...prodBase, ...caps, ADS_GOAL_LIFETIME_CAP: '150', ADS_GOAL_DAILY_CAP: '20', ADS_METRICS_SYNC_ENABLED: 'true' };
       delete env[missing];
-      expect(() => loadConfig(env)).toThrow(/ADS_GOAL_LIFETIME_CAP/);
+      expect(() => loadConfig(env)).toThrow(/ADS_GOAL_LIFETIME_CAP|ADS_GOAL_DAILY_CAP/);
     }
+    // Campaign count is not a product cap: ADS_MAX_LIVE_PER_GOAL is optional and not required to boot.
+    expect(loadConfig({ ...prodBase, ...caps, ADS_GOAL_LIFETIME_CAP: '150', ADS_GOAL_DAILY_CAP: '20', ADS_METRICS_SYNC_ENABLED: 'true' }).ads.goalLifetimeCap).toBe(150);
   });
 
   it('G1: production refuses to boot with metrics sync (and so the watchdog) off', () => {

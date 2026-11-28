@@ -56,13 +56,8 @@ export function evaluateLedgerReservation(
   caps: GoalLedgerCaps,
   requested: { lifetimeAllocationUsd: number; dailyAllocationUsd: number; isNewLiveCampaign: boolean }
 ): { ok: true } | { ok: false; code: LedgerRefusalCode; message: string } {
-  if (requested.isNewLiveCampaign && snapshot.goalLiveCampaignCount + 1 > caps.maxLivePerGoal) {
-    return {
-      ok: false,
-      code: 'goal_max_live_exceeded',
-      message: `Goal live campaign count (${snapshot.goalLiveCampaignCount + 1}) exceeds maxLivePerGoal (${caps.maxLivePerGoal}).`,
-    };
-  }
+  // Campaign count is not a product cap: the brain chooses how many cells, as long as the
+  // goal lifetime and daily totals (and the account daily cap) are respected.
   if (snapshot.goalReservedLifetimeUsd + requested.lifetimeAllocationUsd > caps.goalLifetimeCapUsd) {
     return {
       ok: false,

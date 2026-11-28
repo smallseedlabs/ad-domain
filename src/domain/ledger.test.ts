@@ -105,7 +105,7 @@ function createRequest(overrides: Partial<CampaignActionRequest> = {}): Campaign
 }
 
 describe('H1-02 transactional budget ledger', () => {
-  it('refuses creates exceeding goal lifetime, goal daily, account daily, or maxLivePerGoal, and releases on provider refusal', async () => {
+  it('refuses creates exceeding goal lifetime, goal daily, or account daily, and releases on provider refusal', async () => {
     const store = new MemoryStore();
     await store.withTransaction(async (tx) => {
       await tx.upsertAccount({
@@ -199,7 +199,7 @@ describe('H1-02 transactional budget ledger', () => {
     );
     expect(rAccount).toMatchObject({ ok: false, code: 'account_daily_cap_exceeded' });
 
-    // 7. 3rd live campaign on goal -> exceeds maxLivePerGoal (2)
+    // 7. A third live campaign is allowed when the goal money caps have room (no per-goal campaign-count cap).
     await store.withTransaction((tx) =>
       tx.setGoalBudgetCaps(FIXTURE_WORKSPACE, FIXTURE_GOAL_ID, {
         goalLifetimeCapUsd: 500,
@@ -213,7 +213,7 @@ describe('H1-02 transactional budget ledger', () => {
       CALLER,
       'k6'
     );
-    expect(r6).toMatchObject({ ok: false, code: 'goal_max_live_exceeded' });
+    expect(r6.ok).toBe(true);
   });
 
   it('allows exactly one of two concurrent creates for the same goal when only one fits', async () => {
@@ -229,7 +229,7 @@ describe('H1-02 transactional budget ledger', () => {
       await tx.setGoalBudgetCaps(FIXTURE_WORKSPACE, concurrentGoalId, {
         goalLifetimeCapUsd: 50,
         goalDailyCapUsd: 50,
-        maxLivePerGoal: 1,
+        maxLivePerGoal: 10,
       });
     });
 
@@ -258,7 +258,7 @@ describe('H1-02 transactional budget ledger', () => {
     const failures = [a, b].filter((r) => !r.ok);
     expect(successes).toHaveLength(1);
     expect(failures).toHaveLength(1);
-    expect(failures[0]).toMatchObject({ ok: false, code: 'goal_max_live_exceeded' });
+    expect(failures[0]).toMatchObject({ ok: false, code: 'goal_lifetime_cap_exceeded' });
   });
 });
 
@@ -275,7 +275,7 @@ describe('G1 invariant: the ledger fails closed', () => {
       await tx.upsertAccount({ workspaceId: FIXTURE_WORKSPACE, platform: 'reddit', accountId: 'act_1', status: 'ready' });
     });
 
-  it('enforces the default caps (150 lifetime / 20 daily / 3 live) when no goal caps or deployment caps are set', async () => {
+  it('enforces the default money caps (150 lifetime / 20 daily) when no goal caps or deployment caps are set', async () => {
     const store = new MemoryStore();
     await seed(store);
     const d = deps(store);
@@ -286,7 +286,11 @@ describe('G1 invariant: the ledger fails closed', () => {
     for (let i = 0; i < 5; i++) {
       results.push(await executeCampaignAction(d, createRequest({ args: { ...createRequest().args, dailyBudget: 5 } }), CALLER, `fc-live-${i}`));
     }
-    expect(results.filter((r) => r.ok)).toHaveLength(3);
+    // Default daily cap is 20, so four £5 cells fit; campaign count is not capped at 3.
+    expect(results.filter((r) => r.ok)).toHaveLength(4);
+    const denied = results.filter((r) => !r.ok);
+    expect(denied).toHaveLength(1);
+    expect(denied[0]).toMatchObject({ ok: false, code: 'goal_daily_cap_exceeded' });
   });
 
   it('property: no sequence of creates reserves more than the goal lifetime or daily cap', async () => {

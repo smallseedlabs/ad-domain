@@ -217,8 +217,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AdsServiceConf
     if (maxMonthlySpend === null || maxMonthlySpend <= 0) {
       throw new ConfigError('ADS_MAX_MONTHLY_SPEND (> 0) is required when NODE_ENV=production');
     }
-    if (goalLifetimeCap === null || goalDailyCap === null || maxLivePerGoal === null || maxLivePerGoal < 1) {
-      throw new ConfigError('ADS_GOAL_LIFETIME_CAP, ADS_GOAL_DAILY_CAP and ADS_MAX_LIVE_PER_GOAL (>= 1) are required when NODE_ENV=production');
+    if (goalLifetimeCap === null || goalDailyCap === null) {
+      throw new ConfigError('ADS_GOAL_LIFETIME_CAP and ADS_GOAL_DAILY_CAP are required when NODE_ENV=production');
     }
   }
 

@@ -330,14 +330,6 @@ export class RedditAdsAdapter implements ProviderAdapter {
         message: 'creative/targeting/schedule mutations are Reddit-only; this adapter will not apply them to another provider',
       };
     }
-    if (typeof command.args.dailyBudget === 'number' && command.args.dailyBudget < 5) {
-      return {
-        kind: 'refused',
-        code: 'billing_not_ready',
-        message: 'Reddit requires a minimum dailyBudget of 5 (5,000,000 microcurrency) for DAILY_SPEND ad groups. No remote create was sent.',
-      };
-    }
-
     const resolvedPost = await this.resolvePostId(command, landingPageUrl);
     if (!('postId' in resolvedPost)) return resolvedPost;
     const createdPostId = resolvedPost.postId;
@@ -755,13 +747,6 @@ export class RedditAdsAdapter implements ProviderAdapter {
       }
     }
     if (typeof command.args.dailyBudget === 'number') {
-      if (command.args.dailyBudget < 5) {
-        return {
-          kind: 'refused',
-          code: 'billing_not_ready',
-          message: 'Reddit requires a minimum dailyBudget of 5 (5,000,000 microcurrency) for DAILY_SPEND ad groups.',
-        };
-      }
       if (!command.providerAdGroupId) {
         return {
           kind: 'refused',

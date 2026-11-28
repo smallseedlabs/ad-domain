@@ -595,8 +595,14 @@ describe('RedditAdsAdapter [injected-http]', () => {
     expect(http.calls).toHaveLength(3);
   });
 
-  it('refuses dailyBudget < 5 on create before sending any remote request', async () => {
-    const http = new ScriptedHttpTransport([]);
+  it('does not invent a Reddit daily floor: a budget under 5 is still sent to the API (the platform may refuse)', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID } } },
+      { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'GBP' }] } },
+      { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
+      { status: 201, body: { data: { id: 'grp_1' } } },
+      { status: 201, body: { data: { id: 'ad_1' } } },
+    ]);
     const adapter = new RedditAdsAdapter(redditConfig(), http);
     const result = await adapter.mutate(
       createCommand({
@@ -604,8 +610,8 @@ describe('RedditAdsAdapter [injected-http]', () => {
           verb: 'ads.create_campaign',
           name: 'Low Budget Campaign',
           platform: 'reddit',
-          dailyBudget: 3,
-          lifetimeBudget: 21,
+          dailyBudget: 1.42,
+          lifetimeBudget: 10,
           schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
           currency: 'GBP',
           landingPageUrl: FIXTURE_LANDING_PAGE_URL,
@@ -614,12 +620,8 @@ describe('RedditAdsAdapter [injected-http]', () => {
         },
       })
     );
-    expect(result.kind).toBe('refused');
-    if (result.kind === 'refused') {
-      expect(result.code).toBe('billing_not_ready');
-      expect(result.message).toContain('minimum dailyBudget of 5');
-    }
-    expect(http.calls).toHaveLength(0);
+    expect(http.calls.length).toBeGreaterThan(0);
+    expect(result.kind === 'refused' && result.code === 'billing_not_ready').toBe(false);
   });
 
   it('defaults start_time, maps human-readable interests to _v3 IDs, and omits admin-only platforms on createAdGroup', async () => {
