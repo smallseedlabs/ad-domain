@@ -102,6 +102,7 @@ describe('MetaAdsAdapter', () => {
     const http = new ScriptedHttpTransport([
       { status: 200, body: { success: true } },
       { status: 200, body: { data: [{ date_start: '2026-11-14', impressions: '1200', clicks: '30', spend: '6.50', actions: [{ value: '4' }] }] } },
+      { status: 200, body: { id: 'act_123', currency: 'USD' } },
     ]);
     const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http);
     const pauseRes = await adapter.mutate({
@@ -270,6 +271,7 @@ describe('MetaAdsAdapter', () => {
       { status: 200, body: { success: true } },
       { status: 200, body: { success: true } },
       { status: 200, body: { data: [] } },
+      { status: 200, body: { id: 'act_123', currency: 'GBP' } },
     ]);
     const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http);
     const launch = await adapter.mutate(
@@ -334,7 +336,33 @@ describe('MetaAdsAdapter', () => {
     });
     expect(zeroMetrics).toMatchObject({
       kind: 'ok',
-      observations: [{ platform: 'meta', metrics: { impressions: 0, clicks: 0, spend: 0, conversions: 0 } }],
+      observations: [{ platform: 'meta', metrics: { impressions: 0, clicks: 0, spend: 0, conversions: 0 }, currency: 'GBP' }],
     });
+  });
+});
+
+describe('Meta Insights currency', () => {
+  const query = {
+    workspaceId: 'ws_1', userId: 'u_1', probaCampaignId: 'pc_1', providerAccountId: 'act_123', providerCampaignId: 'cmp_1',
+    periodStart: '2026-11-28T00:00:00.000Z', periodEnd: '2026-11-28T23:59:59.000Z', granularity: 'day' as const, timezone: 'UTC',
+    fetchedAt: '2026-11-28T12:00:00.000Z', reportMaxPages: 1,
+  };
+
+  it('labels spend in the ad account currency (GBP), not a hard-coded USD', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { data: [{ date_start: '2026-11-28', impressions: '2400', clicks: '41', spend: '3.00', reach: '1900' }] } },
+      { status: 200, body: { id: 'act_123', currency: 'gbp' } },
+    ]);
+    const res = await new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http).fetchCampaignMetrics(query);
+    expect(res).toMatchObject({ kind: 'ok', observations: [{ currency: 'GBP', metrics: { impressions: 2400, clicks: 41, spend: 3, reach: 1900 } }] });
+  });
+
+  it('fails closed when the account currency cannot be read', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { data: [{ date_start: '2026-11-28', impressions: '1', clicks: '0', spend: '0.10' }] } },
+      { status: 500, body: { error: { message: 'down' } } },
+    ]);
+    const res = await new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http).fetchCampaignMetrics(query);
+    expect(res).toMatchObject({ kind: 'refused', code: 'provider_unavailable' });
   });
 });
