@@ -3,7 +3,8 @@ import type { AdsBillingClaim } from '../../types/preflight.js';
 import { HttpTimeoutError, type HttpTransport } from '../http.js';
 import type { MetricsFetchOutcome, MetricsFetchQuery } from '../metrics.js';
 import type { ProviderAdapter, ProviderCommand, ProviderOutcome } from '../port.js';
-import { resolveMetaObjective } from '../../domain/objectives.js';
+import { instagramShortcode as instagramShortcodeOf, type ExistingPostCreative } from '../../domain/creative.js';
+import { resolveMetaPromotion } from '../../domain/promotion.js';
 
 export const META_GRAPH_API_BASE = 'https://graph.facebook.com/v21.0';
 
@@ -177,16 +178,35 @@ export class MetaAdsAdapter implements ProviderAdapter {
 
     const creative = args.creative;
     const landingPageUrl = args.landingPageUrl;
+    const copy = creative && creative.type !== 'EXISTING_POST' ? creative : undefined;
+    const promotion = resolveMetaPromotion({
+      creative,
+      objective: args.objective,
+      optimizationGoal: args.optimizationGoal,
+      billingEvent: args.billingEvent,
+      conversionSignalVerified: (args as { conversionSignalVerified?: boolean }).conversionSignalVerified,
+    });
+    if (!promotion.ok) return { kind: 'refused', code: 'unsupported_promotion', message: promotion.message };
+    const plan = promotion.plan;
+
+    // Existing asset: find and check it BEFORE any campaign exists, so an ineligible post never
+    // leaves a half-built campaign behind.
+    let existingSource: { kind: 'instagram'; igUserId: string; mediaId: string } | { kind: 'facebook'; postId: string } | undefined;
+    if (creative?.type === 'EXISTING_POST') {
+      const resolved = await this.resolveExistingPost(pageId, creative);
+      if (resolved.kind === 'refused') return resolved;
+      existingSource = resolved.source;
+    }
     let imageHash: string | undefined;
     let fallbackPictureUrl: string | undefined;
     let videoId: string | undefined;
 
     const mediaUrl =
-      creative && 'mediaUrl' in creative && typeof (creative as { mediaUrl?: unknown }).mediaUrl === 'string'
-        ? (creative as { mediaUrl: string }).mediaUrl
+      copy && 'mediaUrl' in copy && typeof (creative as { mediaUrl?: unknown }).mediaUrl === 'string'
+        ? (copy as { mediaUrl: string }).mediaUrl
         : undefined;
     const isVideo =
-      (creative as { type?: string } | undefined)?.type === 'VIDEO' ||
+      (copy as { type?: string } | undefined)?.type === 'VIDEO' ||
       Boolean(mediaUrl && (mediaUrl.toLowerCase().endsWith('.mp4') || mediaUrl.toLowerCase().endsWith('.mov')));
 
     if (mediaUrl) {
@@ -247,10 +267,7 @@ export class MetaAdsAdapter implements ProviderAdapter {
 
     const campRes = await this.post(`${this.accountId}/campaigns`, {
       name: args.name,
-      objective: resolveMetaObjective({
-        objective: args.objective,
-        conversionSignalVerified: extendedArgs.conversionSignalVerified,
-      }),
+      objective: plan.objective,
       status: launchStatus,
       special_ad_categories: [],
       is_adset_budget_sharing_enabled: false,
@@ -289,7 +306,7 @@ export class MetaAdsAdapter implements ProviderAdapter {
     }
     const ageMin = typeof rawTargeting.ageMin === 'number' && rawTargeting.ageMin >= 18 && rawTargeting.ageMin <= 65 ? Math.round(rawTargeting.ageMin) : undefined;
     const ageMax = typeof rawTargeting.ageMax === 'number' && rawTargeting.ageMax >= 18 && rawTargeting.ageMax <= 65 ? Math.round(rawTargeting.ageMax) : undefined;
-    const baseTargeting = { geo_locations: { countries } };
+    const baseTargeting = { geo_locations: { countries }, ...(plan.placements ?? {}) };
     const enrichedTargeting =
       resolvedInterests.length > 0 || ageMin !== undefined || ageMax !== undefined
         ? {
@@ -304,8 +321,9 @@ export class MetaAdsAdapter implements ProviderAdapter {
       name: `${args.name} Ad Set`,
       campaign_id: campaignId,
       ...budgetFields,
-      billing_event: args.billingEvent ?? 'IMPRESSIONS',
-      optimization_goal: args.optimizationGoal ?? 'LINK_CLICKS',
+      billing_event: plan.billingEvent,
+      optimization_goal: plan.optimizationGoal,
+      ...(plan.destinationType ? { destination_type: plan.destinationType } : {}),
       bid_strategy: bidStrategy,
       ...(bidStrategy !== 'LOWEST_COST_WITHOUT_CAP' && typeof args.bidAmount === 'number' && args.bidAmount > 0
         ? { bid_amount: Math.round(args.bidAmount * 100) }
@@ -339,8 +357,8 @@ export class MetaAdsAdapter implements ProviderAdapter {
           page_id: pageId,
           video_data: {
             video_id: videoId,
-            title: creative?.headline ?? args.name,
-            message: creative?.body ?? creative?.headline ?? args.name,
+            title: copy?.headline ?? args.name,
+            message: copy?.body ?? copy?.headline ?? args.name,
             call_to_action: { type: ctaType, value: { link: landingPageUrl } },
           },
         }
@@ -348,17 +366,26 @@ export class MetaAdsAdapter implements ProviderAdapter {
           page_id: pageId,
           link_data: {
             link: landingPageUrl,
-            name: creative?.headline ?? args.name,
-            message: creative?.body ?? creative?.headline ?? args.name,
+            name: copy?.headline ?? args.name,
+            message: copy?.body ?? copy?.headline ?? args.name,
             ...(imageHash ? { image_hash: imageHash } : fallbackPictureUrl ? { picture: fallbackPictureUrl } : {}),
             call_to_action: { type: ctaType, value: { link: landingPageUrl } },
           },
         };
 
-    const crRes = await this.post(`${this.accountId}/adcreatives`, {
-      name: `${args.name} Creative`,
-      object_story_spec: storySpec,
-    });
+    // Existing asset: Meta boosts the original post. Nothing is uploaded or published.
+    const creativeBody: Record<string, unknown> =
+      existingSource?.kind === 'instagram'
+        ? {
+            name: `${args.name} Creative`,
+            object_id: pageId,
+            instagram_user_id: existingSource.igUserId,
+            source_instagram_media_id: existingSource.mediaId,
+          }
+        : existingSource?.kind === 'facebook'
+          ? { name: `${args.name} Creative`, object_story_id: existingSource.postId }
+          : { name: `${args.name} Creative`, object_story_spec: storySpec };
+    const crRes = await this.post(`${this.accountId}/adcreatives`, creativeBody);
     if (crRes.kind === 'timeout') return { kind: 'ambiguous', code: 'provider_timeout', message: 'Meta ad creative create timed out' };
     const creativeId = (crRes.body as { id?: string } | null)?.id;
     if (crRes.status >= 400 || !creativeId) {
@@ -389,20 +416,109 @@ export class MetaAdsAdapter implements ProviderAdapter {
         providerAccountId: this.accountId,
         launchKind: 'deliverable_ad',
         deliverableAd: true,
-        clickUrlPushed: true,
+        clickUrlPushed: plan.pushesLandingUrl,
       },
     };
+  }
+
+  /**
+   * Find the operator's own published post and check Meta will boost it. Instagram: the IG
+   * professional account linked to the Page (or ad account), then the media by id or by the
+   * shortcode of the link they pasted, then boost_eligibility_info. Facebook: the post must
+   * belong to the Page this connection advertises as.
+   */
+  private async resolveExistingPost(
+    pageId: string,
+    creative: ExistingPostCreative
+  ): Promise<
+    | { kind: 'ok'; source: { kind: 'instagram'; igUserId: string; mediaId: string } | { kind: 'facebook'; postId: string } }
+    | { kind: 'refused'; code: string; message: string }
+  > {
+    const unavailable = (what: string) => ({ kind: 'refused' as const, code: 'provider_unavailable', message: `Meta ${what} timed out` });
+    if (creative.network === 'facebook') {
+      const postId = creative.postId as string;
+      if (!postId.startsWith(`${pageId}_`)) {
+        return { kind: 'refused', code: 'post_not_owned', message: 'That Facebook post is not on the Page this Meta connection advertises as' };
+      }
+      return { kind: 'ok', source: { kind: 'facebook', postId } };
+    }
+
+    let igUserId = creative.instagramUserId;
+    if (!igUserId) {
+      const pageRes = await this.get(`${encodeURIComponent(pageId)}?fields=instagram_business_account`);
+      if (pageRes.kind === 'timeout') return unavailable('Instagram account lookup');
+      igUserId = (pageRes.body as { instagram_business_account?: { id?: string } } | null)?.instagram_business_account?.id;
+    }
+    if (!igUserId) {
+      const accRes = await this.get(`${this.accountId}/connected_instagram_accounts?fields=id,username`);
+      if (accRes.kind === 'timeout') return unavailable('Instagram account lookup');
+      igUserId = (accRes.body as { data?: Array<{ id?: string }> } | null)?.data?.[0]?.id;
+    }
+    if (!igUserId) {
+      return {
+        kind: 'refused',
+        code: 'missing_instagram_account',
+        message: 'No Instagram professional account is linked to this Facebook Page or ad account. Link it in Meta Business Suite, then retry.',
+      };
+    }
+
+    let mediaId = creative.mediaId;
+    if (!mediaId && creative.shortcode) {
+      let after: string | undefined;
+      for (let page = 0; page < 4 && !mediaId; page += 1) {
+        const listRes = await this.get(
+          `${encodeURIComponent(igUserId)}/media?fields=id,permalink,media_product_type&limit=50${after ? `&after=${encodeURIComponent(after)}` : ''}`
+        );
+        if (listRes.kind === 'timeout') return unavailable('Instagram media lookup');
+        if (listRes.status >= 400) {
+          return { kind: 'refused', code: 'provider_unauthorized', message: `Could not list your Instagram posts (needs instagram_basic): ${this.errMsg(listRes.body, listRes.status)}` };
+        }
+        const body = listRes.body as { data?: Array<{ id?: string; permalink?: string }>; paging?: { cursors?: { after?: string }; next?: string } } | null;
+        mediaId = body?.data?.find((m) => instagramShortcodeOf(m.permalink) === creative.shortcode)?.id;
+        after = body?.paging?.next ? body.paging.cursors?.after : undefined;
+        if (!after) break;
+      }
+      if (!mediaId) {
+        return { kind: 'refused', code: 'post_not_found', message: 'That post is not among the latest 200 posts of the linked Instagram account' };
+      }
+    }
+    if (!mediaId) return { kind: 'refused', code: 'post_not_found', message: 'No Instagram media id or link was given' };
+
+    const mediaRes = await this.get(`${encodeURIComponent(mediaId)}?fields=id,media_product_type,boost_eligibility_info`);
+    if (mediaRes.kind === 'timeout') return unavailable('Instagram media check');
+    if (mediaRes.status >= 400) {
+      return { kind: 'refused', code: 'post_not_accessible', message: this.errMsg(mediaRes.body, mediaRes.status) };
+    }
+    const media = mediaRes.body as {
+      media_product_type?: string;
+      boost_eligibility_info?: { eligible_to_boost?: boolean; boost_ineligible_reason?: string };
+    } | null;
+    if (creative.format === 'reel' && media?.media_product_type && media.media_product_type !== 'REELS') {
+      return { kind: 'refused', code: 'not_a_reel', message: `That Instagram post is a ${media.media_product_type}, not a Reel` };
+    }
+    if (media?.boost_eligibility_info?.eligible_to_boost === false) {
+      const reason = media.boost_eligibility_info.boost_ineligible_reason;
+      return {
+        kind: 'refused',
+        code: 'post_not_boostable',
+        message: `Meta will not boost this post${reason ? `: ${reason}` : ''} (common causes: copyrighted music, a GIF/filter, over 90 s, or shared to Facebook)`,
+      };
+    }
+    return { kind: 'ok', source: { kind: 'instagram', igUserId, mediaId } };
   }
 
   async fetchCampaignMetrics(query: MetricsFetchQuery): Promise<MetricsFetchOutcome> {
     const campaignId = query.providerCampaignId;
     if (!campaignId) return { kind: 'refused', code: 'missing_mapping', message: 'providerCampaignId required' };
     const res = await this.get(
-      `${encodeURIComponent(campaignId)}/insights?fields=impressions,clicks,spend,reach,actions,date_start,date_stop&time_increment=1&date_preset=last_14d`
+      `${encodeURIComponent(campaignId)}/insights?fields=impressions,clicks,spend,reach,actions,video_play_actions,date_start,date_stop&time_increment=1&date_preset=last_14d`
     );
     if (res.kind === 'timeout') return { kind: 'refused', code: 'provider_unavailable', message: 'Meta insights timed out' };
     if (res.status === 401 || res.status === 403) return { kind: 'refused', code: 'provider_unauthorized', message: 'Meta token unauthorized' };
     if (res.status >= 400) return { kind: 'refused', code: 'provider_unavailable', message: this.errMsg(res.body, res.status) };
+    // Insights amounts are in the ad account's currency (e.g. GBP), never assume USD.
+    const currency = await this.accountCurrency();
+    if (!currency) return { kind: 'refused', code: 'provider_unavailable', message: 'Meta ad account currency unavailable' };
 
     const rows = Array.isArray((res.body as { data?: unknown[] } | null)?.data)
       ? ((res.body as { data: Array<Record<string, unknown>> }).data)
@@ -427,7 +543,7 @@ export class MetaAdsAdapter implements ProviderAdapter {
               spend: 0,
               conversions: 0,
             },
-            currency: 'USD',
+            currency,
             fetchedAt: query.fetchedAt,
             timezone: query.timezone,
             revision: 0,
@@ -458,8 +574,18 @@ export class MetaAdsAdapter implements ProviderAdapter {
             spend: Number(r.spend ?? 0) || 0,
             conversions,
             ...(r.reach !== undefined ? { reach: Number(r.reach) || 0 } : {}),
+            ...(Array.isArray(r.video_play_actions)
+              ? {
+                  // Plays of the boosted video/Reel (action_type video_view).
+                  videoViews: Math.round(
+                    (r.video_play_actions as Array<{ action_type?: string; value?: string }>)
+                      .filter((a) => a.action_type === undefined || a.action_type === 'video_view')
+                      .reduce((acc, a) => acc + (Number(a.value ?? 0) || 0), 0)
+                  ),
+                }
+              : {}),
           },
-          currency: 'USD',
+          currency,
           fetchedAt: query.fetchedAt,
           timezone: query.timezone,
           revision: 0,
@@ -468,6 +594,16 @@ export class MetaAdsAdapter implements ProviderAdapter {
       quarantined: [],
       pages: 1,
     };
+  }
+
+  private currencyCache: string | undefined;
+
+  private async accountCurrency(): Promise<string | undefined> {
+    if (this.currencyCache) return this.currencyCache;
+    const res = await this.get(`${this.accountId}?fields=currency`);
+    const raw = res.kind === 'response' && res.status < 400 ? (res.body as { currency?: unknown } | null)?.currency : undefined;
+    if (typeof raw === 'string' && /^[A-Za-z]{3}$/.test(raw)) this.currencyCache = raw.toUpperCase();
+    return this.currencyCache;
   }
 
   private async get(path: string): Promise<{ kind: 'response'; status: number; body: unknown } | { kind: 'timeout'; status: 0; body: null }> {

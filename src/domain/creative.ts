@@ -52,7 +52,43 @@ const textCreativeSchema = z
   })
   .strict();
 
-export const adsCreativeSchema = z.union([imageCreativeSchema, textCreativeSchema]);
+/** Instagram media/user ids are numeric strings; a Facebook post id is <pageId>_<postId>. */
+export const NUMERIC_ID = /^\d{5,32}$/;
+export const FACEBOOK_POST_ID = /^\d{5,32}_\d{5,32}$/;
+/** instagram.com/reel/<code>/, /reels/<code>/ or /p/<code>/ (Reels are also served under /p/). */
+const INSTAGRAM_PERMALINK = /^https:\/\/(?:www\.)?instagram\.com\/(?:[A-Za-z0-9._]+\/)?(?:reel|reels|p)\/([A-Za-z0-9_-]{5,64})\/?(?:[?#].*)?$/;
+
+/**
+ * Promote an asset the operator ALREADY published (an Instagram Reel or post, or a Facebook Page
+ * post). Proba uploads and publishes nothing for this creative; Meta boosts the original, so its
+ * organic views, likes and comments stay on one post. Which objective, placements and creative
+ * source each asset gets is decided in domain/promotion.ts.
+ */
+const existingPostCreativeSchema = z
+  .object({
+    type: z.literal('EXISTING_POST'),
+    network: z.enum(['instagram', 'facebook']),
+    format: z.enum(['reel', 'post']).default('post'),
+    /** The link the operator pasted (Instagram). Resolved against their own media list. */
+    permalink: z.string().min(1).max(2048).optional(),
+    /** Instagram media id, when already known. */
+    mediaId: z.string().regex(NUMERIC_ID, 'mediaId must be a numeric Instagram media id').optional(),
+    instagramUserId: z.string().regex(NUMERIC_ID, 'instagramUserId must be a numeric Instagram user id').optional(),
+    /** Facebook Page post id (<pageId>_<postId>). */
+    postId: z.string().regex(FACEBOOK_POST_ID, 'postId must be a Facebook Page post id (<pageId>_<postId>)').optional(),
+    /** Derived from permalink by parseAdsCreative; any caller value is overwritten. */
+    shortcode: z.string().max(64).optional(),
+  })
+  .strict();
+
+export const adsCreativeSchema = z.union([imageCreativeSchema, textCreativeSchema, existingPostCreativeSchema]);
+export type ExistingPostCreative = z.infer<typeof existingPostCreativeSchema>;
+
+/** The shortcode of an Instagram post/Reel link, or undefined when it is not one. */
+export function instagramShortcode(link: unknown): string | undefined {
+  if (typeof link !== 'string') return undefined;
+  return INSTAGRAM_PERMALINK.exec(link.trim())?.[1];
+}
 
 export type AdsCreative = z.infer<typeof adsCreativeSchema>;
 
@@ -98,6 +134,23 @@ export function parseAdsCreative(raw: unknown): AdsCreative {
   }
   if (parsed.data.type === 'IMAGE') {
     return { ...parsed.data, mediaUrl: assertLandingPageUrl(parsed.data.mediaUrl) };
+  }
+  if (parsed.data.type === 'EXISTING_POST') {
+    const c = parsed.data;
+    if (c.network === 'instagram') {
+      if (c.postId) throw new RequestValidationError('postId is for a Facebook post; pass the Instagram link (permalink) or mediaId');
+      const shortcode = c.permalink === undefined ? undefined : instagramShortcode(c.permalink);
+      if (c.permalink !== undefined && !shortcode) {
+        throw new RequestValidationError('permalink must be an https://www.instagram.com/reel/<code>/ or /p/<code>/ link to your own post');
+      }
+      if (!shortcode && !c.mediaId) throw new RequestValidationError('an Instagram post needs its link (permalink) or mediaId');
+      return { ...c, shortcode };
+    }
+    if (c.mediaId || c.instagramUserId || c.permalink) {
+      throw new RequestValidationError('a Facebook post is identified by postId (<pageId>_<postId>) only in this slice');
+    }
+    if (!c.postId) throw new RequestValidationError('a Facebook post needs postId (<pageId>_<postId>)');
+    return { ...c, shortcode: undefined };
   }
   return parsed.data;
 }

@@ -9,6 +9,10 @@ export function toRedditStructuredPostData(
   creative: AdsCreative,
   landingPageUrl: string
 ): { creative: Record<string, unknown> } {
+  if (creative.type === 'EXISTING_POST') {
+    // Reddit boosts an existing post through providerPostId (t3_), never through this creative.
+    throw new Error('EXISTING_POST creatives are Meta-only; use providerPostId for an existing Reddit post');
+  }
   if (creative.type === 'IMAGE') {
     const destination: Record<string, unknown> = {
       type: 'URL',

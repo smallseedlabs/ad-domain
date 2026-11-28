@@ -102,6 +102,7 @@ describe('MetaAdsAdapter', () => {
     const http = new ScriptedHttpTransport([
       { status: 200, body: { success: true } },
       { status: 200, body: { data: [{ date_start: '2026-11-14', impressions: '1200', clicks: '30', spend: '6.50', actions: [{ value: '4' }] }] } },
+      { status: 200, body: { id: 'act_123', currency: 'USD' } },
     ]);
     const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http);
     const pauseRes = await adapter.mutate({
@@ -270,6 +271,7 @@ describe('MetaAdsAdapter', () => {
       { status: 200, body: { success: true } },
       { status: 200, body: { success: true } },
       { status: 200, body: { data: [] } },
+      { status: 200, body: { id: 'act_123', currency: 'GBP' } },
     ]);
     const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http);
     const launch = await adapter.mutate(
@@ -334,7 +336,114 @@ describe('MetaAdsAdapter', () => {
     });
     expect(zeroMetrics).toMatchObject({
       kind: 'ok',
-      observations: [{ platform: 'meta', metrics: { impressions: 0, clicks: 0, spend: 0, conversions: 0 } }],
+      observations: [{ platform: 'meta', metrics: { impressions: 0, clicks: 0, spend: 0, conversions: 0 }, currency: 'GBP' }],
     });
+  });
+});
+
+describe('MetaAdsAdapter: boost an existing Instagram Reel', () => {
+  const reelCommand = () =>
+    createCommand({
+      args: {
+        verb: 'ads.create_campaign',
+        name: 'Reel boost',
+        landingPageUrl: 'https://www.instagram.com/reel/DAbc123xyz/',
+        dailyBudget: 3,
+        lifetimeBudget: 15,
+        currency: 'GBP',
+        platform: 'meta',
+        targeting: { geolocations: ['GB'] },
+        creative: { type: 'EXISTING_POST', network: 'instagram', format: 'reel', permalink: 'https://www.instagram.com/reel/DAbc123xyz/', shortcode: 'DAbc123xyz' },
+      },
+    });
+
+  it('finds the operator’s own Reel, checks it can be boosted, and launches PAUSED for ThruPlay views with nothing uploaded', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { data: [{ id: '1000000001', name: 'SmallSeed' }] } },
+      { status: 200, body: { instagram_business_account: { id: '17841400000000001' } } },
+      { status: 200, body: { data: [{ id: '17900000000000009', permalink: 'https://www.instagram.com/p/Zzz999/' }], paging: { cursors: { after: 'c1' }, next: 'https://graph.facebook.com/next' } } },
+      { status: 200, body: { data: [{ id: '17900000000000042', permalink: 'https://www.instagram.com/reel/DAbc123xyz/', media_product_type: 'REELS' }] } },
+      { status: 200, body: { id: '17900000000000042', media_product_type: 'REELS', boost_eligibility_info: { eligible_to_boost: true } } },
+      { status: 200, body: { id: 'cmp_reel' } },
+      { status: 200, body: { id: 'set_reel' } },
+      { status: 200, body: { id: 'cr_reel' } },
+      { status: 200, body: { id: 'ad_reel' } },
+    ]);
+    const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http);
+    const out = await adapter.mutate(reelCommand());
+    expect(out).toMatchObject({ kind: 'success', mapping: { providerCampaignId: 'cmp_reel', providerAdId: 'ad_reel', clickUrlPushed: false } });
+
+    const urls = http.calls.map((c) => c.url);
+    expect(urls[3]).toContain('/17841400000000001/media?');
+    expect(urls[4]).toContain('after=c1');
+    expect(urls.some((u) => /adimages|advideos/.test(u))).toBe(false);
+
+    const campaign = JSON.parse(http.calls[6]!.body ?? '{}');
+    expect(campaign).toMatchObject({ objective: 'OUTCOME_ENGAGEMENT', status: 'PAUSED' });
+    const adSet = JSON.parse(http.calls[7]!.body ?? '{}');
+    expect(adSet).toMatchObject({ optimization_goal: 'THRUPLAY', billing_event: 'IMPRESSIONS', destination_type: 'ON_VIDEO', status: 'PAUSED' });
+    expect(adSet.targeting).toEqual({ geo_locations: { countries: ['GB'] }, publisher_platforms: ['instagram'], instagram_positions: ['reels', 'stream'] });
+    const creative = JSON.parse(http.calls[8]!.body ?? '{}');
+    expect(creative).toEqual({
+      name: 'Reel boost Creative',
+      object_id: '1000000001',
+      instagram_user_id: '17841400000000001',
+      source_instagram_media_id: '17900000000000042',
+    });
+    expect(JSON.parse(http.calls[9]!.body ?? '{}').status).toBe('PAUSED');
+  });
+
+  it('refuses an ineligible Reel before any campaign is created', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { data: [{ id: '1000000001', name: 'SmallSeed' }] } },
+      { status: 200, body: { instagram_business_account: { id: '17841400000000001' } } },
+      { status: 200, body: { data: [{ id: '17900000000000042', permalink: 'https://www.instagram.com/reel/DAbc123xyz/' }] } },
+      { status: 200, body: { id: '17900000000000042', media_product_type: 'REELS', boost_eligibility_info: { eligible_to_boost: false, boost_ineligible_reason: 'copyrighted music' } } },
+    ]);
+    const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http);
+    const out = await adapter.mutate(reelCommand());
+    expect(out).toMatchObject({ kind: 'refused', code: 'post_not_boostable' });
+    expect(http.calls.some((c) => c.url.includes('/campaigns'))).toBe(false);
+  });
+
+  it('refuses when no Instagram professional account is linked, before any campaign', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { data: [{ id: '1000000001', name: 'SmallSeed' }] } },
+      { status: 200, body: {} },
+      { status: 200, body: { data: [] } },
+    ]);
+    const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http);
+    const out = await adapter.mutate(reelCommand());
+    expect(out).toMatchObject({ kind: 'refused', code: 'missing_instagram_account' });
+    expect(http.calls.some((c) => c.url.includes('/campaigns'))).toBe(false);
+  });
+
+  it('refuses a Facebook post that is not on the advertising Page', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { data: [{ id: '1000000001', name: 'SmallSeed' }] } },
+    ]);
+    const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http);
+    const cmd = reelCommand();
+    cmd.args.creative = { type: 'EXISTING_POST', network: 'facebook', format: 'post', postId: '9999999999_2000000002' };
+    expect(await adapter.mutate(cmd)).toMatchObject({ kind: 'refused', code: 'post_not_owned' });
+    expect(http.calls.some((c) => c.url.includes('/campaigns'))).toBe(false);
+  });
+
+  it('reports Reel plays as videoViews in the account currency', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { data: [{ date_start: '2026-11-28', impressions: '2400', clicks: '0', spend: '3.00', reach: '1900', video_play_actions: [{ action_type: 'video_view', value: '1650' }] }] } },
+      { status: 200, body: { id: 'act_123', currency: 'GBP' } },
+    ]);
+    const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http);
+    const res = await adapter.fetchCampaignMetrics({
+      workspaceId: 'ws_1', userId: 'u_1', probaCampaignId: 'pc_1', providerAccountId: 'act_123', providerCampaignId: 'cmp_reel',
+      periodStart: '2026-11-28T00:00:00.000Z', periodEnd: '2026-11-28T23:59:59.000Z', granularity: 'day', timezone: 'UTC',
+      fetchedAt: '2026-11-28T12:00:00.000Z', reportMaxPages: 1,
+    });
+    expect(res).toMatchObject({ kind: 'ok', observations: [{ currency: 'GBP', metrics: { impressions: 2400, reach: 1900, videoViews: 1650, spend: 3 } }] });
   });
 });

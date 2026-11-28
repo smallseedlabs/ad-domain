@@ -5,6 +5,7 @@ import { AD_PLATFORMS, type AdsVerb } from '../types/http.js';
 import { parseAdsCreative, REDDIT_POST_ID, REDDIT_PROFILE_ID, type AdsCreative } from './creative.js';
 import { parseAdsSchedule, parseAdsTargeting, type AdsSchedule, type AdsTargeting } from './targeting.js';
 import { assertLandingPageUrl } from './url.js';
+import { resolveMetaPromotion } from './promotion.js';
 
 export type SpendClass = 'none' | 'safety_decrease' | 'spend_increase';
 
@@ -47,7 +48,7 @@ const createArgsSchema = z
     bidStrategy: z.enum(['LOWEST_COST_WITHOUT_CAP', 'LOWEST_COST_WITH_BID_CAP', 'COST_CAP']).optional(),
     bidAmount: z.number().finite().positive().optional(),
     objective: z.enum(['OUTCOME_TRAFFIC', 'OUTCOME_AWARENESS', 'OUTCOME_ENGAGEMENT', 'OUTCOME_LEADS', 'OUTCOME_SALES']).optional(),
-    optimizationGoal: z.enum(['LINK_CLICKS', 'LANDING_PAGE_VIEWS', 'IMPRESSIONS', 'REACH', 'OFFSITE_CONVERSIONS']).optional(),
+    optimizationGoal: z.enum(['LINK_CLICKS', 'LANDING_PAGE_VIEWS', 'IMPRESSIONS', 'REACH', 'OFFSITE_CONVERSIONS', 'THRUPLAY', 'POST_ENGAGEMENT']).optional(),
     billingEvent: z.enum(['IMPRESSIONS', 'LINK_CLICKS']).optional(),
     ctaType: z
       .enum(['LEARN_MORE', 'WATCH_NOW', 'VIEW_MORE', 'SIGN_UP', 'SHOP_NOW', 'GET_QUOTE', 'DOWNLOAD', 'SUBSCRIBE', 'APPLY_NOW'])
@@ -95,7 +96,7 @@ export interface ParsedAdsArgs {
   objective?: 'OUTCOME_TRAFFIC' | 'OUTCOME_AWARENESS' | 'OUTCOME_ENGAGEMENT' | 'OUTCOME_LEADS' | 'OUTCOME_SALES';
   lifetimeBudget?: number;
   approvalToken?: string;
-  optimizationGoal?: 'LINK_CLICKS' | 'LANDING_PAGE_VIEWS' | 'IMPRESSIONS' | 'REACH' | 'OFFSITE_CONVERSIONS';
+  optimizationGoal?: 'LINK_CLICKS' | 'LANDING_PAGE_VIEWS' | 'IMPRESSIONS' | 'REACH' | 'OFFSITE_CONVERSIONS' | 'THRUPLAY' | 'POST_ENGAGEMENT';
   billingEvent?: 'IMPRESSIONS' | 'LINK_CLICKS';
   ctaType?: 'LEARN_MORE' | 'WATCH_NOW' | 'VIEW_MORE' | 'SIGN_UP' | 'SHOP_NOW' | 'GET_QUOTE' | 'DOWNLOAD' | 'SUBSCRIBE' | 'APPLY_NOW';
   probaCampaignId?: string;
@@ -130,6 +131,22 @@ export function parseVerbArgs(verb: string, raw: Record<string, unknown>): Parse
         'creative (approved copy/media) is required to create a Reddit structured post; providerPostId is only for an already-existing t3_. Neither was supplied.'
       );
     }
+    const creative = hasCreative ? parseAdsCreative(parsed.data.creative) : undefined;
+    if (creative?.type === 'EXISTING_POST' && parsed.data.platform !== 'meta') {
+      throw new RequestValidationError(
+        'creative.type EXISTING_POST (boost an Instagram/Facebook post) is Meta-only; boost an existing Reddit post with providerPostId'
+      );
+    }
+    if (parsed.data.platform === 'meta') {
+      // Fail before any provider call when the asset and the objective/goal do not fit.
+      const promotion = resolveMetaPromotion({
+        creative,
+        objective: parsed.data.objective,
+        optimizationGoal: parsed.data.optimizationGoal,
+        billingEvent: parsed.data.billingEvent,
+      });
+      if (!promotion.ok) throw new RequestValidationError(promotion.message);
+    }
     if (parsed.data.platform !== 'reddit' && parsed.data.platform !== 'meta' && (hasCreative || parsed.data.targeting !== undefined || parsed.data.schedule !== undefined)) {
       throw new RequestValidationError('creative, targeting, and schedule are supported for reddit and meta only in this slice');
     }
@@ -152,7 +169,7 @@ export function parseVerbArgs(verb: string, raw: Record<string, unknown>): Parse
       providerAccountId: parsed.data.providerAccountId,
       providerProfileId: parsed.data.providerProfileId,
       providerPostId: parsed.data.providerPostId,
-      creative: hasCreative ? parseAdsCreative(parsed.data.creative) : undefined,
+      creative,
       targeting: parseAdsTargeting(parsed.data.targeting),
       schedule: parseAdsSchedule(parsed.data.schedule),
       researchAcceptance: parsed.data.researchAcceptance,
