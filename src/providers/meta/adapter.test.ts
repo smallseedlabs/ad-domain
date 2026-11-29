@@ -495,4 +495,26 @@ describe('Meta Insights currency', () => {
     expect(mismatchRes).toMatchObject({ kind: 'refused', code: 'currency_mismatch' });
     expect(httpMismatch.calls).toHaveLength(1);
   });
+
+  it('platformMinimums selects the row matching the ad account currency instead of blindly taking data[0]', async () => {
+    const http = new ScriptedHttpTransport([
+      {
+        status: 200,
+        body: {
+          data: [
+            { currency: 'AED', min_daily_budget_imps: 369, min_daily_budget_high_freq: 1845 },
+            { currency: 'GBP', min_daily_budget_imps: 75, min_daily_budget_high_freq: 372 },
+          ],
+        },
+      },
+      { status: 200, body: { id: 'act_123', currency: 'GBP' } },
+    ]);
+    const res = await new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http).platformMinimums('ws_1');
+    expect(res).toMatchObject({
+      ok: true,
+      platform: 'meta',
+      currency: 'GBP',
+      fields: { min_daily_budget_imps: 0.75, min_daily_budget_high_freq: 3.72 },
+    });
+  });
 });

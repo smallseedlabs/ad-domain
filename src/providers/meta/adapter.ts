@@ -157,9 +157,14 @@ export class MetaAdsAdapter implements ProviderAdapter {
     const res = await this.get(endpoint);
     if (res.kind === 'timeout') return { ok: false, platform: 'meta', code: 'timeout', message: 'Meta minimum_budgets timed out' };
     if (res.status >= 400) return { ok: false, platform: 'meta', code: `http_${res.status}`, message: this.errMsg(res.body, res.status) };
-    const row = Array.isArray((res.body as { data?: unknown } | null)?.data) ? ((res.body as { data: unknown[] }).data[0] as Record<string, unknown> | undefined) : undefined;
+    const rows = Array.isArray((res.body as { data?: unknown } | null)?.data)
+      ? ((res.body as { data: Array<Record<string, unknown>> }).data)
+      : [];
+    if (rows.length === 0) return { ok: false, platform: 'meta', code: 'empty', message: 'Meta returned no minimum_budgets row for this account' };
+    const accountCurr = rows.length > 1 || typeof rows[0]?.currency !== 'string' ? await this.accountCurrency() : undefined;
+    const row = (accountCurr ? rows.find((r) => typeof r.currency === 'string' && r.currency.toUpperCase() === accountCurr) : undefined) ?? rows[0];
     if (!row) return { ok: false, platform: 'meta', code: 'empty', message: 'Meta returned no minimum_budgets row for this account' };
-    const currency = (typeof row.currency === 'string' ? row.currency : await this.accountCurrency())?.toUpperCase();
+    const currency = (typeof row.currency === 'string' ? row.currency : accountCurr)?.toUpperCase();
     if (!currency) return { ok: false, platform: 'meta', code: 'currency_unknown', message: 'Meta did not report the account currency' };
     const fields: Record<string, number> = {};
     for (const [k, v] of Object.entries(row)) {
