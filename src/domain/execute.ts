@@ -487,6 +487,7 @@ async function executeOnce(
     providerCampaignId: campaign.providerCampaignId,
     providerAdGroupId: campaign.providerAdGroupId,
     providerAdId: campaign.providerAdId,
+    currency: parsed.currency ?? campaign.currency,
   });
 
   return deps.store.withTransaction(async (tx) => {
