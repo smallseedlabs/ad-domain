@@ -24,9 +24,44 @@ import {
   researchAcceptanceGateFromConfig,
   type ResearchAcceptanceGate,
 } from './research-acceptance.js';
-import { resolveLedgerCaps } from './ledger.js';
+import { resolveLedgerCaps, type GoalLedgerCaps } from './ledger.js';
 import { parseVerbArgs, spendClassFor, type ParsedAdsArgs } from './verbs.js';
 import { withSpendBounds } from './spend-bounds.js';
+
+async function checkActualSpendGuards(
+  tx: AdsTx,
+  deps: ExecuteDeps,
+  workspaceId: string,
+  goalId: string,
+  requestedLifetimeDelta: number,
+  requestedDailyDelta: number,
+  caps: GoalLedgerCaps
+): Promise<AdsDomainResult | null> {
+  if (tx.getGoalActualSpend) {
+    const goalActualSpent = await tx.getGoalActualSpend(workspaceId, goalId);
+    if (
+      goalActualSpent >= caps.goalLifetimeCapUsd ||
+      (requestedLifetimeDelta > 0 && goalActualSpent + requestedLifetimeDelta > caps.goalLifetimeCapUsd)
+    ) {
+      return fail(
+        'goal_lifetime_cap_exceeded',
+        `Goal actual spend (${goalActualSpent.toFixed(2)}) plus requested (${requestedLifetimeDelta.toFixed(2)}) exceeds goalLifetimeCapUsd (${caps.goalLifetimeCapUsd}).`
+      );
+    }
+  }
+  if (deps.config.ads.maxMonthlySpend !== null && tx.getWorkspaceMonthSpend && requestedDailyDelta > 0) {
+    const nowIso = deps.clock.now().toISOString();
+    const monthStartDate = `${nowIso.slice(0, 7)}-01`;
+    const monthSpend = await tx.getWorkspaceMonthSpend(workspaceId, monthStartDate);
+    if (monthSpend + requestedDailyDelta > deps.config.ads.maxMonthlySpend) {
+      return fail(
+        'budget_cap',
+        `Workspace actual month-to-date spend (${monthSpend.toFixed(2)}) plus daily allocation (${requestedDailyDelta.toFixed(2)}) exceeds maxMonthlySpend (${deps.config.ads.maxMonthlySpend}).`
+      );
+    }
+  }
+  return null;
+}
 
 export interface ExecuteDeps {
   config: AdsServiceConfig;
@@ -326,6 +361,23 @@ async function executeOnce(
         const lifetimeAllocationUsd =
           (args as { lifetimeBudget?: number }).lifetimeBudget ?? dailyAllocationUsd;
         const storedCaps = await tx.getGoalBudgetCaps(request.workspaceId, goalId);
+        const caps = resolveLedgerCaps(
+          { ...deps.config.ads, accountDailyCap: deps.config.ads.maxDailyBudget },
+          storedCaps
+        );
+        const actualGuard = await checkActualSpendGuards(
+          tx,
+          deps,
+          request.workspaceId,
+          goalId,
+          lifetimeAllocationUsd,
+          dailyAllocationUsd,
+          caps
+        );
+        if (actualGuard) {
+          await finishRejected(tx, deps, request, idempotencyKey, args, actualGuard);
+          return { kind: 'done' as const, result: actualGuard };
+        }
         const ledgerCheck = await tx.reserveGoalBudget({
           workspaceId: request.workspaceId,
           goalId,
@@ -337,10 +389,7 @@ async function executeOnce(
           currency: args.currency!,
           nowIso: deps.clock.now().toISOString(),
           isNewLiveCampaign: true,
-          caps: resolveLedgerCaps(
-            { ...deps.config.ads, accountDailyCap: deps.config.ads.maxDailyBudget },
-            storedCaps
-          ),
+          caps,
         });
         if (!ledgerCheck.ok) {
           const result = fail(ledgerCheck.code, ledgerCheck.message);
@@ -389,6 +438,23 @@ async function executeOnce(
           }
           const dailyDelta = args.dailyBudget - existing.dailyBudget;
           const storedCaps = await tx.getGoalBudgetCaps(request.workspaceId, goalId);
+          const caps = resolveLedgerCaps(
+            { ...deps.config.ads, accountDailyCap: deps.config.ads.maxDailyBudget },
+            storedCaps
+          );
+          const actualGuard = await checkActualSpendGuards(
+            tx,
+            deps,
+            request.workspaceId,
+            goalId,
+            dailyDelta,
+            dailyDelta,
+            caps
+          );
+          if (actualGuard) {
+            await finishRejected(tx, deps, request, idempotencyKey, args, actualGuard);
+            return { kind: 'done' as const, result: actualGuard };
+          }
           const ledgerCheck = await tx.reserveGoalBudget({
             workspaceId: request.workspaceId,
             goalId,
@@ -400,10 +466,7 @@ async function executeOnce(
             currency: existing.currency,
             nowIso: deps.clock.now().toISOString(),
             isNewLiveCampaign: false,
-            caps: resolveLedgerCaps(
-              { ...deps.config.ads, accountDailyCap: deps.config.ads.maxDailyBudget },
-              storedCaps
-            ),
+            caps,
           });
           if (!ledgerCheck.ok) {
             const result = fail(ledgerCheck.code, ledgerCheck.message);
@@ -423,6 +486,12 @@ async function executeOnce(
               return { kind: 'done' as const, result };
             }
             const storedCaps = await tx.getGoalBudgetCaps(request.workspaceId, goalId);
+            const caps = resolveLedgerCaps({ ...deps.config.ads, accountDailyCap: deps.config.ads.maxDailyBudget }, storedCaps);
+            const actualGuard = await checkActualSpendGuards(tx, deps, request.workspaceId, goalId, 0, need, caps);
+            if (actualGuard) {
+              await finishRejected(tx, deps, request, idempotencyKey, args, actualGuard);
+              return { kind: 'done' as const, result: actualGuard };
+            }
             const ledgerCheck = await tx.reserveGoalBudget({
               workspaceId: request.workspaceId,
               goalId,
@@ -434,7 +503,7 @@ async function executeOnce(
               currency: existing.currency,
               nowIso: deps.clock.now().toISOString(),
               isNewLiveCampaign: false,
-              caps: resolveLedgerCaps({ ...deps.config.ads, accountDailyCap: deps.config.ads.maxDailyBudget }, storedCaps),
+              caps,
             });
             if (!ledgerCheck.ok) {
               const result = fail(ledgerCheck.code, ledgerCheck.message);
@@ -634,17 +703,23 @@ async function executeOnce(
     const freeGoalId = current.goalId ?? request.goalId;
     if (freedDaily > 0 && freeGoalId) {
       const held = await tx.campaignReservedDaily(request.workspaceId, current.probaCampaignId);
-      const free = Math.round(Math.min(freedDaily, held) * 10000) / 10000;
-      await tx.freeGoalDaily({
-        workspaceId: request.workspaceId,
-        goalId: freeGoalId,
-        campaignId: current.probaCampaignId,
-        platform: current.platform,
-        idempotencyKey,
-        dailyFreeUsd: free,
-        currency: current.currency,
-        nowIso: deps.clock.now().toISOString(),
-      });
+      const todayUtc = deps.clock.now().toISOString().slice(0, 10);
+      const todaySpend = tx.getCampaignTodaySpend
+        ? await tx.getCampaignTodaySpend(request.workspaceId, current.probaCampaignId, todayUtc)
+        : 0;
+      const free = Math.round(Math.max(0, Math.min(freedDaily, held) - todaySpend) * 10000) / 10000;
+      if (free > 0) {
+        await tx.freeGoalDaily({
+          workspaceId: request.workspaceId,
+          goalId: freeGoalId,
+          campaignId: current.probaCampaignId,
+          platform: current.platform,
+          idempotencyKey,
+          dailyFreeUsd: free,
+          currency: current.currency,
+          nowIso: deps.clock.now().toISOString(),
+        });
+      }
     }
     const result = mappingOf(updated, outcome.mapping);
     await tx.completeCommand({

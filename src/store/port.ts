@@ -122,10 +122,26 @@ export interface AdsTx {
     currency: string;
     nowIso: string;
   }): Promise<void>;
+  getCampaignTodaySpend?(workspaceId: string, probaCampaignId: string, spendDate: string): Promise<number>;
+  getGoalActualSpend?(workspaceId: string, goalId: string): Promise<number>;
+  getWorkspaceMonthSpend?(workspaceId: string, monthStartDate: string): Promise<number>;
 }
 
 /** Campaign statuses the metrics sync reads reports for (read-only; never drafts, failed or ambiguous rows). */
 export const METRICS_SYNC_STATUSES: readonly CampaignStatus[] = ['active', 'paused'];
+
+export interface CampaignDailySpendRecord {
+  workspaceId: string;
+  goalId?: string;
+  probaCampaignId: string;
+  platform: AdPlatform;
+  spendDate: string;
+  spend: number;
+  impressions: number;
+  clicks: number;
+  conversions: number;
+  currency: string;
+}
 
 export interface MetricsSnapshotRecord {
   workspaceId: string;
@@ -148,6 +164,9 @@ export interface AdsStore {
    */
   listMetricsSyncTargets(platform: AdPlatform, limit: number): Promise<CampaignRecord[]>;
   recordMetricsSnapshot?(snapshot: MetricsSnapshotRecord): Promise<void>;
+  upsertCampaignDailySpend?(rows: CampaignDailySpendRecord[]): Promise<void>;
+  listGoalActualSpends?(workspaceId: string, goalIds: string[]): Promise<Record<string, number>>;
+  markCampaignSyncResult?(workspaceId: string, probaCampaignId: string, ok: boolean, nowIso: string): Promise<void>;
   listActiveWorkspaceCampaigns?(workspaceId: string): Promise<CampaignRecord[]>;
   ping(): Promise<void>;
   close(): Promise<void>;

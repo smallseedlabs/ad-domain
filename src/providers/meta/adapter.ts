@@ -208,7 +208,13 @@ export class MetaAdsAdapter implements ProviderAdapter {
       const targetId = command.providerAdGroupId || command.providerCampaignId;
       if (!targetId) return { kind: 'refused', code: 'missing_mapping', message: 'No Meta ad set or campaign ID mapped' };
       const dailyBudget = typeof command.args.dailyBudget === 'number' ? command.args.dailyBudget : undefined;
-      if (!dailyBudget || dailyBudget <= 0) return { kind: 'refused', code: 'invalid_budget', message: 'Meta dailyBudget must be positive' };
+      const explicitLifetime =
+        typeof (command.args as { lifetimeBudget?: unknown }).lifetimeBudget === 'number'
+          ? (command.args as { lifetimeBudget: number }).lifetimeBudget
+          : undefined;
+      if ((!dailyBudget || dailyBudget <= 0) && (!explicitLifetime || explicitLifetime <= 0)) {
+        return { kind: 'refused', code: 'invalid_budget', message: 'Meta dailyBudget or lifetimeBudget must be positive' };
+      }
       const expectedCurrency = (command.currency ?? command.args.currency)?.toUpperCase();
       if (expectedCurrency) {
         const accountCurr = await this.accountCurrency();
@@ -221,7 +227,38 @@ export class MetaAdsAdapter implements ProviderAdapter {
           };
         }
       }
-      const res = await this.post(targetId, { daily_budget: Math.round(dailyBudget * 100) });
+
+      // Inspect adset budget mode so we never send daily_budget to a lifetime_budget ad set.
+      const inspectRes = await this.get(`${targetId}?fields=lifetime_budget,daily_budget,end_time`);
+      const inspectBody = (inspectRes.body ?? {}) as { lifetime_budget?: string | number; daily_budget?: string | number; end_time?: string };
+      const isLifetimeAdSet = Number(inspectBody.lifetime_budget ?? 0) > 0;
+      let updatePayload: Record<string, unknown>;
+      if (isLifetimeAdSet) {
+        let nextLifetime = explicitLifetime;
+        if (!nextLifetime && dailyBudget && inspectBody.end_time) {
+          const endMs = Date.parse(inspectBody.end_time);
+          const remainingDays = Number.isFinite(endMs) ? Math.max(1, Math.ceil((endMs - Date.now()) / 86_400_000)) : 1;
+          const spentRes = await this.get(`${targetId}/insights?fields=spend&date_preset=maximum`);
+          const spentRows = ((spentRes.body as { data?: Array<{ spend?: string }> })?.data ?? []);
+          const alreadySpent = spentRows.reduce((s, r) => s + (Number(r.spend ?? 0) || 0), 0);
+          nextLifetime = alreadySpent + dailyBudget * remainingDays;
+        }
+        if (!nextLifetime || nextLifetime <= 0) {
+          return {
+            kind: 'refused',
+            code: 'invalid_budget',
+            message: 'Meta ad set uses lifetime_budget; pass lifetimeBudget or ensure end_time is present',
+          };
+        }
+        updatePayload = { lifetime_budget: Math.round(nextLifetime * 100) };
+      } else {
+        if (!dailyBudget || dailyBudget <= 0) {
+          return { kind: 'refused', code: 'invalid_budget', message: 'Meta daily_budget ad set requires dailyBudget' };
+        }
+        updatePayload = { daily_budget: Math.round(dailyBudget * 100) };
+      }
+
+      const res = await this.post(targetId, updatePayload);
       if (res.kind === 'timeout') return { kind: 'ambiguous', code: 'provider_timeout', message: 'Meta budget update timed out' };
       if (res.status === 401 || res.status === 403) return { kind: 'refused', code: 'provider_unauthorized', message: 'Meta token unauthorized' };
       if (res.status >= 400) return { kind: 'refused', code: 'provider_refused', message: this.errMsg(res.body, res.status) };
@@ -474,8 +511,14 @@ export class MetaAdsAdapter implements ProviderAdapter {
   async fetchCampaignMetrics(query: MetricsFetchQuery): Promise<MetricsFetchOutcome> {
     const campaignId = query.providerCampaignId;
     if (!campaignId) return { kind: 'refused', code: 'missing_mapping', message: 'providerCampaignId required' };
+    const since = typeof query.periodStart === 'string' && /^\d{4}-\d{2}-\d{2}/.test(query.periodStart) ? query.periodStart.slice(0, 10) : null;
+    const until = typeof query.periodEnd === 'string' && /^\d{4}-\d{2}-\d{2}/.test(query.periodEnd) ? query.periodEnd.slice(0, 10) : null;
+    const rangeParam =
+      since && until
+        ? `time_range=${encodeURIComponent(JSON.stringify({ since, until }))}`
+        : 'date_preset=last_14d';
     const res = await this.get(
-      `${encodeURIComponent(campaignId)}/insights?fields=impressions,clicks,spend,reach,actions,date_start,date_stop&time_increment=1&date_preset=last_14d`
+      `${encodeURIComponent(campaignId)}/insights?fields=impressions,clicks,spend,reach,actions,date_start,date_stop&time_increment=1&${rangeParam}`
     );
     if (res.kind === 'timeout') return { kind: 'refused', code: 'provider_unavailable', message: 'Meta insights timed out' };
     if (res.status === 401 || res.status === 403) return { kind: 'refused', code: 'provider_unauthorized', message: 'Meta token unauthorized' };

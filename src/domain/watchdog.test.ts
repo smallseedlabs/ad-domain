@@ -5,7 +5,7 @@ import { MemoryStore } from '../store/memory.js';
 import type { CampaignRecord } from '../store/port.js';
 import { FIXTURE_USER_ID, FIXTURE_WORKSPACE, testConfig } from '../testing/config.js';
 import type { AdsBillingClaim } from '../types/preflight.js';
-import { createWatchdogPort, runWatchdogTick, type WatchdogEventRecord } from './watchdog.js';
+import { createWatchdogPort, runGoalCapWatchdog, runWatchdogTick, type WatchdogEventRecord } from './watchdog.js';
 
 function makeActiveCampaign(id: string, dailyBudget = 10): CampaignRecord {
   return {
@@ -132,5 +132,36 @@ describe('H1-04 spend watchdog', () => {
     });
     expect(res).toEqual({ ok: true });
     expect(mutatedVerbs).toEqual(['ads.pause_campaign']);
+  });
+
+  it('pauses all active campaigns across platforms when combined goal spend reaches lifetime cap', async () => {
+    const pauseCampaign = vi.fn(async () => ({ ok: true }));
+    const events: WatchdogEventRecord[] = [];
+    const metaCampaign = { ...makeActiveCampaign('55555555-5555-4555-8555-555555555555', 10), platform: 'meta' as const };
+    const redditCampaign = makeActiveCampaign('66666666-6666-4666-8666-666666666666', 10);
+
+    const out = await runGoalCapWatchdog({
+      port: { pauseCampaign },
+      goals: [
+        {
+          workspaceId: FIXTURE_WORKSPACE,
+          goalId: metaCampaign.goalId!,
+          goalActualSpent: 25,
+          goalLifetimeCapUsd: 25,
+          activeCampaigns: [metaCampaign, redditCampaign],
+        },
+      ],
+      recordEvent: async (e) => {
+        events.push(e);
+      },
+      now: () => new Date('2026-11-29T10:00:00.000Z'),
+    });
+
+    expect(out).toHaveLength(2);
+    expect(pauseCampaign).toHaveBeenCalledTimes(2);
+    expect(events.map((e) => e.probaCampaignId)).toEqual([
+      metaCampaign.probaCampaignId,
+      redditCampaign.probaCampaignId,
+    ]);
   });
 });

@@ -462,6 +462,7 @@ describe('Meta Insights currency', () => {
   it('allows ads.update_campaign with sub-1 dailyBudget when currency matches and refuses currency_mismatch', async () => {
     const httpOk = new ScriptedHttpTransport([
       { status: 200, body: { id: 'act_123', currency: 'GBP' } },
+      { status: 200, body: { id: 'set_1', daily_budget: '100' } },
       { status: 200, body: { success: true } },
     ]);
     const okRes = await new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, httpOk).mutate({
@@ -476,7 +477,28 @@ describe('Meta Insights currency', () => {
       args: { verb: 'ads.update_campaign', probaCampaignId: 'pc_1', dailyBudget: 0.75 },
     });
     expect(okRes.kind).toBe('success');
-    expect(JSON.parse(httpOk.calls[1]!.body ?? '{}').daily_budget).toBe(75);
+    expect(JSON.parse(httpOk.calls[2]!.body ?? '{}').daily_budget).toBe(75);
+
+    const httpLifetime = new ScriptedHttpTransport([
+      { status: 200, body: { id: 'act_123', currency: 'GBP' } },
+      { status: 200, body: { id: 'set_1', lifetime_budget: '1000', end_time: '2026-12-01T00:00:00Z' } },
+      { status: 200, body: { success: true } },
+    ]);
+    const ltRes = await new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, httpLifetime).mutate({
+      workspaceId: 'ws_1',
+      userId: 'u_1',
+      verb: 'ads.update_campaign',
+      platform: 'meta',
+      probaCampaignId: 'pc_1',
+      providerCampaignId: 'cmp_1',
+      providerAdGroupId: 'set_1',
+      currency: 'GBP',
+      args: { verb: 'ads.update_campaign', probaCampaignId: 'pc_1', lifetimeBudget: 12.5 },
+    });
+    expect(ltRes.kind).toBe('success');
+    const ltBody = JSON.parse(httpLifetime.calls[2]!.body ?? '{}');
+    expect(ltBody.lifetime_budget).toBe(1250);
+    expect(ltBody.daily_budget).toBeUndefined();
 
     const httpMismatch = new ScriptedHttpTransport([
       { status: 200, body: { id: 'act_123', currency: 'AED' } },

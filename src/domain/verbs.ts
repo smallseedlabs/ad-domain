@@ -76,6 +76,7 @@ const updateArgsSchema = z
     probaCampaignId: z.string().min(1).max(128),
     name: z.string().min(1).max(200).optional(),
     dailyBudget: z.number().finite().positive().optional(),
+    lifetimeBudget: z.number().finite().positive().optional(),
     landingPageUrl: z.string().min(1).max(2048).optional(),
     expectedVersion: z.number().int().positive().optional(),
     providerAccountId: z.string().min(1).max(128).optional(),

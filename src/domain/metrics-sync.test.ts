@@ -144,7 +144,7 @@ describe('runMetricsSyncOnce [stub provider]', () => {
       expect(q.userId).toBe(FIXTURE_USER_ID);
       expect(q.granularity).toBe('day');
       expect(q.periodStart).toBe('2026-11-08T00:00:00.000Z');
-      expect(q.periodEnd).toBe('2026-11-10T18:00:00.000Z');
+      expect(q.periodEnd).toBe('2026-11-10T18:40:00.000Z');
     }
     const actions = store.outbox.map((e) => e.action);
     expect(actions.filter((a) => a === 'metrics.fetch_started')).toHaveLength(2);
@@ -155,20 +155,20 @@ describe('runMetricsSyncOnce [stub provider]', () => {
     expect(runs.every((e) => e.details.campaignMutated === false)).toBe(true);
   });
 
-  it('replays the same window within the hour and refetches the next hour', async () => {
+  it('replays the same 5-min window and refetches the next 5-min window', async () => {
     const store = await storeWith(campaign(C1));
     const provider = new StubMetricsProvider();
     const clock = new FixedClock(NOW);
     const deps = { config: syncConfig(), store, provider, clock };
     await runMetricsSyncOnce(deps);
-    clock.at = new Date('2026-11-10T18:59:00.000Z');
+    clock.at = new Date('2026-11-10T18:44:00.000Z');
     await runMetricsSyncOnce(deps);
     expect(provider.queries).toHaveLength(1);
     expect(store.outbox.some((e) => e.action === 'command.duplicate')).toBe(true);
-    clock.at = new Date('2026-11-10T19:01:00.000Z');
+    clock.at = new Date('2026-11-10T18:46:00.000Z');
     await runMetricsSyncOnce(deps);
     expect(provider.queries).toHaveLength(2);
-    expect(provider.queries[1]?.periodEnd).toBe('2026-11-10T19:00:00.000Z');
+    expect(provider.queries[1]?.periodEnd).toBe('2026-11-10T18:45:00.000Z');
   });
 
   it('audits a provider refusal as metrics.fetch_failed and the run as failure', async () => {
@@ -385,8 +385,9 @@ describe('metrics sync config', () => {
     expect(report.counts.ingested).toBe(1);
 
     const scheduler = new MetricsSyncScheduler(deps);
-    expect(scheduler.nextIntervalMs(report)).toBe(15 * 60 * 1000);
-    expect(scheduler.nextIntervalMs({ ...report, hasLearningCampaign: false })).toBe(60 * 60 * 1000);
+    expect(scheduler.nextIntervalMs(report)).toBe(5 * 60 * 1000);
+    expect(scheduler.nextIntervalMs({ ...report, hasActiveCampaign: false })).toBe(15 * 60 * 1000);
+    expect(scheduler.nextIntervalMs({ ...report, hasActiveCampaign: false, hasLearningCampaign: false })).toBe(60 * 60 * 1000);
 
     expect(store.metricsSnapshots).toHaveLength(1);
     expect(store.metricsSnapshots[0]).toMatchObject({

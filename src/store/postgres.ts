@@ -6,6 +6,7 @@ import { evaluateLedgerReservation } from '../domain/ledger.js';
 import type {
   AdsStore,
   AdsTx,
+  CampaignDailySpendRecord,
   CampaignRecord,
   ClaimExisting,
   ClaimNew,
@@ -360,6 +361,33 @@ function txImpl(client: Queryable): AdsTx {
         ]
       );
     },
+    async getCampaignTodaySpend(workspaceId, probaCampaignId, spendDate) {
+      const res = await client.query<{ spend: number }>(
+        `SELECT COALESCE(spend, 0) AS spend
+         FROM ads.campaign_daily_spend
+         WHERE workspace_id = $1 AND proba_campaign_id = $2::uuid AND spend_date = $3::date`,
+        [workspaceId, probaCampaignId, spendDate]
+      );
+      return Number(res.rows[0]?.spend ?? 0);
+    },
+    async getGoalActualSpend(workspaceId, goalId) {
+      const res = await client.query<{ spend: number }>(
+        `SELECT COALESCE(SUM(spend), 0) AS spend
+         FROM ads.campaign_daily_spend
+         WHERE workspace_id = $1 AND goal_id = $2::uuid`,
+        [workspaceId, goalId]
+      );
+      return Number(res.rows[0]?.spend ?? 0);
+    },
+    async getWorkspaceMonthSpend(workspaceId, monthStartDate) {
+      const res = await client.query<{ spend: number }>(
+        `SELECT COALESCE(SUM(spend), 0) AS spend
+         FROM ads.campaign_daily_spend
+         WHERE workspace_id = $1 AND spend_date >= $2::date`,
+        [workspaceId, monthStartDate]
+      );
+      return Number(res.rows[0]?.spend ?? 0);
+    },
   };
 }
 
@@ -383,15 +411,84 @@ export class PostgresStore implements AdsStore {
 
   async listMetricsSyncTargets(platform: AdPlatform, limit: number): Promise<CampaignRecord[]> {
     const result = await this.pool.query(
-      // in_learning: campaigns younger than 72 h are synced every 15 min (H1-03).
+      // Active campaigns first so paused/old failures never starve active spend monitoring;
+      // campaigns with repeated sync failures back off via sync_next_retry_at.
       `SELECT *, (created_at > now() - interval '72 hours') AS in_learning FROM ads.campaigns
         WHERE platform = $1 AND status = ANY($2::text[])
           AND provider_campaign_id IS NOT NULL AND provider_account_id IS NOT NULL
-        ORDER BY workspace_id, proba_campaign_id
+          AND (status = 'active' OR sync_next_retry_at IS NULL OR sync_next_retry_at <= now())
+        ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, last_synced_at ASC NULLS FIRST, workspace_id, proba_campaign_id
         LIMIT $3`,
       [platform, [...METRICS_SYNC_STATUSES], limit]
     );
     return result.rows.map(asCampaign);
+  }
+
+  async upsertCampaignDailySpend(rows: CampaignDailySpendRecord[]): Promise<void> {
+    for (const r of rows) {
+      await this.pool.query(
+        `INSERT INTO ads.campaign_daily_spend
+          (workspace_id, goal_id, proba_campaign_id, platform, spend_date, spend, impressions, clicks, conversions, currency, updated_at)
+         VALUES ($1, $2::uuid, $3::uuid, $4, $5::date, $6, $7, $8, $9, $10, now())
+         ON CONFLICT (workspace_id, proba_campaign_id, spend_date) DO UPDATE SET
+           goal_id = COALESCE(EXCLUDED.goal_id, ads.campaign_daily_spend.goal_id),
+           spend = EXCLUDED.spend,
+           impressions = EXCLUDED.impressions,
+           clicks = EXCLUDED.clicks,
+           conversions = EXCLUDED.conversions,
+           currency = EXCLUDED.currency,
+           updated_at = now()`,
+        [
+          r.workspaceId,
+          r.goalId ?? null,
+          r.probaCampaignId,
+          r.platform,
+          r.spendDate,
+          r.spend,
+          Math.round(r.impressions),
+          Math.round(r.clicks),
+          r.conversions,
+          r.currency,
+        ]
+      );
+    }
+  }
+
+  async listGoalActualSpends(workspaceId: string, goalIds: string[]): Promise<Record<string, number>> {
+    const out: Record<string, number> = {};
+    for (const id of goalIds) out[id] = 0;
+    if (goalIds.length === 0) return out;
+    const res = await this.pool.query<{ goal_id: string; spend: number }>(
+      `SELECT goal_id::text AS goal_id, COALESCE(SUM(spend), 0) AS spend
+       FROM ads.campaign_daily_spend
+       WHERE workspace_id = $1 AND goal_id = ANY($2::uuid[])
+       GROUP BY goal_id`,
+      [workspaceId, goalIds]
+    );
+    for (const row of res.rows) out[row.goal_id] = Number(row.spend ?? 0);
+    return out;
+  }
+
+  async markCampaignSyncResult(workspaceId: string, probaCampaignId: string, ok: boolean, nowIso: string): Promise<void> {
+    if (ok) {
+      await this.pool.query(
+        `UPDATE ads.campaigns
+         SET last_synced_at = $3::timestamptz, sync_error_count = 0, sync_next_retry_at = NULL
+         WHERE workspace_id = $1 AND proba_campaign_id = $2::uuid`,
+        [workspaceId, probaCampaignId, nowIso]
+      );
+      return;
+    }
+    await this.pool.query(
+      `UPDATE ads.campaigns
+       SET last_synced_at = $3::timestamptz,
+           sync_error_count = sync_error_count + 1,
+           sync_next_retry_at = $3::timestamptz + (
+             LEAST(1440, 15 * POWER(4, LEAST(sync_error_count, 3))) * interval '1 minute'
+           )
+       WHERE workspace_id = $1 AND proba_campaign_id = $2::uuid`,
+      [workspaceId, probaCampaignId, nowIso]
+    );
   }
 
   async listActiveWorkspaceCampaigns(workspaceId: string): Promise<CampaignRecord[]> {
