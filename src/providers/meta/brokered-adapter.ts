@@ -2,7 +2,7 @@ import type { AdPlatform } from '../../types/http.js';
 import type { AdsBillingClaim } from '../../types/preflight.js';
 import type { HttpTransport } from '../http.js';
 import type { MetricsFetchOutcome, MetricsFetchQuery } from '../metrics.js';
-import type { ProviderAdapter, ProviderAttribution, ProviderCommand, ProviderOutcome, TargetingResolution } from '../port.js';
+import type { PlatformMinimumsOutcome, ProviderAdapter, ProviderAttribution, ProviderCommand, ProviderOutcome, TargetingResolution } from '../port.js';
 import type { AdsTargeting } from '../../domain/targeting.js';
 import type { CredentialRequest, CredentialResult, RedditCredentials, RedditCredentialSource } from '../reddit/credentials.js';
 import { MetaAdsAdapter } from './adapter.js';
@@ -73,6 +73,12 @@ export class CredentialedMetaAdapter implements ProviderAdapter {
     const r = await this.resolve({ workspaceId, purpose: 'preflight' });
     if (!r.ok) return { ok: false, code: 'provider_unconfigured', message: `Meta connection is not ready (${r.code}): ${r.message}` };
     return this.delegate(r.credentials).resolveTargeting(workspaceId, targeting);
+  }
+
+  async platformMinimums(workspaceId: string, platform?: AdPlatform): Promise<PlatformMinimumsOutcome> {
+    const r = await this.resolve({ workspaceId, purpose: 'preflight' });
+    if (!r.ok) return { ok: false, platform: 'meta', code: 'provider_unconfigured', message: `Meta connection is not ready (${r.code}): ${r.message}` };
+    return this.delegate(r.credentials).platformMinimums(workspaceId, platform);
   }
 
   async mutate(command: ProviderCommand): Promise<ProviderOutcome> {

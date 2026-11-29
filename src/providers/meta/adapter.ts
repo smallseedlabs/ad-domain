@@ -2,7 +2,7 @@ import type { AdPlatform } from '../../types/http.js';
 import type { AdsBillingClaim } from '../../types/preflight.js';
 import { HttpTimeoutError, type HttpTransport } from '../http.js';
 import type { MetricsFetchOutcome, MetricsFetchQuery } from '../metrics.js';
-import type { ProviderAdapter, ProviderCommand, ProviderOutcome, TargetingResolution } from '../port.js';
+import type { PlatformMinimumsOutcome, ProviderAdapter, ProviderCommand, ProviderOutcome, TargetingResolution } from '../port.js';
 import { META_LANGUAGE_NAMES, type AdsTargeting } from '../../domain/targeting.js';
 import { resolveMetaObjective } from '../../domain/objectives.js';
 
@@ -149,6 +149,26 @@ export class MetaAdsAdapter implements ProviderAdapter {
       asOf: new Date().toISOString(),
       source: 'ads_domain',
     };
+  }
+
+  /** Meta's own `GET /{ad-account-id}/minimum_budgets` for this account (amounts in minor units of the account currency). */
+  async platformMinimums(_workspaceId: string, _platform?: AdPlatform): Promise<PlatformMinimumsOutcome> {
+    const endpoint = `${this.accountId}/minimum_budgets`;
+    const res = await this.get(endpoint);
+    if (res.kind === 'timeout') return { ok: false, platform: 'meta', code: 'timeout', message: 'Meta minimum_budgets timed out' };
+    if (res.status >= 400) return { ok: false, platform: 'meta', code: `http_${res.status}`, message: this.errMsg(res.body, res.status) };
+    const row = Array.isArray((res.body as { data?: unknown } | null)?.data) ? ((res.body as { data: unknown[] }).data[0] as Record<string, unknown> | undefined) : undefined;
+    if (!row) return { ok: false, platform: 'meta', code: 'empty', message: 'Meta returned no minimum_budgets row for this account' };
+    const currency = (typeof row.currency === 'string' ? row.currency : await this.accountCurrency())?.toUpperCase();
+    if (!currency) return { ok: false, platform: 'meta', code: 'currency_unknown', message: 'Meta did not report the account currency' };
+    const fields: Record<string, number> = {};
+    for (const [k, v] of Object.entries(row)) {
+      if (!k.startsWith('min_daily_budget')) continue;
+      const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
+      if (Number.isFinite(n) && n >= 0) fields[k] = Math.round(n) / 100;
+    }
+    if (Object.keys(fields).length === 0) return { ok: false, platform: 'meta', code: 'empty', message: 'Meta returned no min_daily_budget fields' };
+    return { ok: true, platform: 'meta', currency, source: 'platform_api', endpoint: `GET /${endpoint}`, asOf: new Date().toISOString(), unit: `${currency} major units per ad set per day (Meta reports minor units; divided by 100)`, fields };
   }
 
   async mutate(command: ProviderCommand): Promise<ProviderOutcome> {

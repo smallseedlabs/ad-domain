@@ -62,6 +62,15 @@ export type TargetingResolution =
   | { ok: true; providerTargeting: Record<string, unknown> }
   | { ok: false; code: string; message: string };
 
+/**
+ * Minimum budgets a platform reports for the connected ad account, read-only.
+ * Amounts are in major units of `currency`, per ad set per day, keyed by the platform's own field names.
+ * Which field applies depends on the objective / billing event; the planner (the brain) chooses, we do not.
+ */
+export type PlatformMinimumsOutcome =
+  | { ok: true; platform: AdPlatform; currency: string; source: 'platform_api'; endpoint: string; asOf: string; unit: string; fields: Record<string, number> }
+  | { ok: false; platform: AdPlatform; code: string; message: string };
+
 export interface ProviderAdapter {
   readonly name: string;
   readonly configured: boolean;
@@ -83,6 +92,8 @@ export interface ProviderAdapter {
    * Never writes. Absent = the platform needs no provider lookup (static validation is enough).
    */
   resolveTargeting?(workspaceId: string, targeting: import('../domain/targeting.js').AdsTargeting | undefined): Promise<TargetingResolution>;
+  /** Read-only: the minimum budgets the platform itself reports for the connected account. Absent = the platform exposes none via API. */
+  platformMinimums?(workspaceId: string, platform?: AdPlatform): Promise<PlatformMinimumsOutcome>;
   /** Read-only metrics pull. Must not create/pause/resume/update campaigns. */
   fetchCampaignMetrics(query: MetricsFetchQuery): Promise<MetricsFetchOutcome>;
   /**
