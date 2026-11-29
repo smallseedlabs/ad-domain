@@ -152,3 +152,80 @@ export async function runWatchdogTick(deps: WatchdogDeps): Promise<WatchdogEvent
 
   return events;
 }
+
+export interface GoalCapCheckInput {
+  workspaceId: string;
+  goalId: string;
+  goalActualSpent: number;
+  goalLifetimeCapUsd: number;
+  activeCampaigns: CampaignRecord[];
+  projectedSpendAtNextPoll?: number;
+}
+
+export interface GoalCapWatchdogDeps {
+  port: WatchdogPort;
+  goals: GoalCapCheckInput[];
+  recordEvent: (event: WatchdogEventRecord) => Promise<void>;
+  now?: () => Date;
+  logger?: Logger;
+}
+
+/**
+ * Layer 2 Watchdog: Cross-campaign, cross-platform hard goal lifetime cap enforcer.
+ * Sums actual spend across all campaigns under a goal; if >= goalLifetimeCapUsd
+ * (or projected velocity overrun), immediately pauses every active campaign in the goal.
+ */
+export async function runGoalCapWatchdog(deps: GoalCapWatchdogDeps): Promise<WatchdogEventRecord[]> {
+  const now = (deps.now ?? (() => new Date()))();
+  const events: WatchdogEventRecord[] = [];
+
+  for (const goal of deps.goals) {
+    if (!(goal.goalLifetimeCapUsd > 0)) continue;
+    const active = goal.activeCampaigns.filter((c) => c.status === 'active');
+    if (active.length === 0) continue;
+
+    const exhausted = goal.goalActualSpent >= goal.goalLifetimeCapUsd;
+    const projectedOverrun =
+      typeof goal.projectedSpendAtNextPoll === 'number' &&
+      Number.isFinite(goal.projectedSpendAtNextPoll) &&
+      goal.projectedSpendAtNextPoll >= goal.goalLifetimeCapUsd &&
+      goal.goalActualSpent > 0;
+
+    if (!exhausted && !projectedOverrun) continue;
+
+    const reason = exhausted
+      ? `Goal actual spend (${goal.goalActualSpent.toFixed(2)}) reached lifetime cap (${goal.goalLifetimeCapUsd.toFixed(2)})`
+      : `Goal projected spend (${goal.projectedSpendAtNextPoll!.toFixed(2)}) will breach lifetime cap (${goal.goalLifetimeCapUsd.toFixed(2)})`;
+
+    const ratio = goal.goalActualSpent / goal.goalLifetimeCapUsd;
+    for (const campaign of active) {
+      const paused = await deps.port.pauseCampaign({
+        workspaceId: campaign.workspaceId,
+        userId: campaign.userId,
+        goalId: goal.goalId,
+        probaCampaignId: campaign.probaCampaignId,
+        reason,
+      });
+      if (!paused.ok) {
+        deps.logger?.warn(
+          { probaCampaignId: campaign.probaCampaignId, goalId: goal.goalId, code: paused.code },
+          'goal cap watchdog pause attempt did not succeed'
+        );
+      }
+      const event: WatchdogEventRecord = {
+        id: randomUUID(),
+        workspaceId: campaign.workspaceId,
+        goalId: goal.goalId,
+        probaCampaignId: campaign.probaCampaignId,
+        paceRatio: ratio,
+        action: 'paused',
+        reason,
+        createdAt: now.toISOString(),
+      };
+      await deps.recordEvent(event);
+      events.push(event);
+    }
+  }
+
+  return events;
+}

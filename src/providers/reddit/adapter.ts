@@ -734,6 +734,13 @@ export class RedditAdsAdapter implements ProviderAdapter {
     if (!('id' in owned)) return owned;
     const patch: Record<string, unknown> = {};
     if (command.args.name) patch.name = command.args.name;
+    const explicitLifetime =
+      typeof (command.args as { lifetimeBudget?: unknown }).lifetimeBudget === 'number'
+        ? (command.args as { lifetimeBudget: number }).lifetimeBudget
+        : undefined;
+    if (typeof explicitLifetime === 'number' && explicitLifetime > 0) {
+      patch.spend_cap = toMicros(explicitLifetime);
+    }
     if (Object.keys(patch).length > 0) {
       const campaignPatch = await this.client.updateCampaign(owned.id, patch);
       if (campaignPatch.kind !== 'ok') {
@@ -746,20 +753,26 @@ export class RedditAdsAdapter implements ProviderAdapter {
         );
       }
     }
-    if (typeof command.args.dailyBudget === 'number') {
+    if (typeof explicitLifetime === 'number' && explicitLifetime > 0) {
       if (!command.providerAdGroupId) {
         return {
           kind: 'refused',
           code: 'provider_refused',
-          message: 'campaign has no Reddit ad group mapping; daily budget cannot be applied (non-CBO budget lives on the ad group)',
+          message: 'campaign has no Reddit ad group mapping; lifetime budget cannot be applied',
         };
       }
       const group = await this.client.updateAdGroup(command.providerAdGroupId, {
-        goal_value: toMicros(command.args.dailyBudget),
+        goal_value: toMicros(explicitLifetime),
       });
       if (group.kind !== 'ok') {
         return httpKindToOutcome(group.kind, group.message) ?? { kind: 'refused', code: 'provider_refused', message: group.message };
       }
+    } else if (typeof command.args.dailyBudget === 'number') {
+      return {
+        kind: 'refused',
+        code: 'invalid_budget',
+        message: 'Reddit LIFETIME_SPEND ad group requires lifetimeBudget on ads.update_campaign; refusing to overwrite lifetime goal_value with a daily rate',
+      };
     }
     if (command.args.landingPageUrl) {
       if (!command.providerAdId) {

@@ -10,6 +10,7 @@ import { METRICS_SYNC_STATUSES } from './port.js';
 import type {
   AdsStore,
   AdsTx,
+  CampaignDailySpendRecord,
   CampaignRecord,
   ClaimExisting,
   ClaimNew,
@@ -42,6 +43,8 @@ export class MemoryStore implements AdsStore {
   readonly accounts = new Map<string, ProviderAccountRecord>();
   readonly outbox: AuditEvent[] = [];
   readonly metricsSnapshots: MetricsSnapshotRecord[] = [];
+  readonly dailySpend = new Map<string, CampaignDailySpendRecord>();
+  readonly syncBackoff = new Map<string, { errorCount: number; nextRetryAt: string }>();
   readonly goalCaps = new Map<
     string,
     Pick<GoalLedgerCaps, 'goalLifetimeCapUsd' | 'goalDailyCapUsd' | 'maxLivePerGoal'>
@@ -259,25 +262,85 @@ export class MemoryStore implements AdsStore {
           createdAt: input.nowIso,
         });
       },
+      getCampaignTodaySpend: async (workspaceId, probaCampaignId, spendDate) => {
+        const row = this.dailySpend.get(`${workspaceId}:${probaCampaignId}:${spendDate}`);
+        return row ? row.spend : 0;
+      },
+      getGoalActualSpend: async (workspaceId, goalId) => {
+        let total = 0;
+        for (const row of this.dailySpend.values()) {
+          if (row.workspaceId === workspaceId && row.goalId === goalId) total += row.spend;
+        }
+        return total;
+      },
+      getWorkspaceMonthSpend: async (workspaceId, monthStartDate) => {
+        let total = 0;
+        for (const row of this.dailySpend.values()) {
+          if (row.workspaceId === workspaceId && row.spendDate >= monthStartDate) total += row.spend;
+        }
+        return total;
+      },
     };
   }
 
   async listMetricsSyncTargets(platform: AdPlatform, limit: number): Promise<CampaignRecord[]> {
+    const nowIso = new Date().toISOString();
     return [...this.campaigns.values()]
-      .filter(
-        (c) =>
-          c.platform === platform &&
-          METRICS_SYNC_STATUSES.includes(c.status) &&
-          Boolean(c.providerCampaignId) &&
-          Boolean(c.providerAccountId)
-      )
-      .sort((a, b) => (a.workspaceId + a.probaCampaignId).localeCompare(b.workspaceId + b.probaCampaignId))
+      .filter((c) => {
+        if (
+          c.platform !== platform ||
+          !METRICS_SYNC_STATUSES.includes(c.status) ||
+          !c.providerCampaignId ||
+          !c.providerAccountId
+        ) {
+          return false;
+        }
+        const backoff = this.syncBackoff.get(this.key(c.workspaceId, c.probaCampaignId));
+        return !backoff || backoff.nextRetryAt <= nowIso;
+      })
+      .sort((a, b) => {
+        const pa = a.status === 'active' ? 0 : 1;
+        const pb = b.status === 'active' ? 0 : 1;
+        if (pa !== pb) return pa - pb;
+        return (a.workspaceId + a.probaCampaignId).localeCompare(b.workspaceId + b.probaCampaignId);
+      })
       .slice(0, limit)
       .map((c) => ({ ...c }));
   }
 
   async recordMetricsSnapshot(snapshot: MetricsSnapshotRecord): Promise<void> {
     this.metricsSnapshots.push({ ...snapshot });
+  }
+
+  async upsertCampaignDailySpend(rows: CampaignDailySpendRecord[]): Promise<void> {
+    for (const r of rows) {
+      this.dailySpend.set(`${r.workspaceId}:${r.probaCampaignId}:${r.spendDate}`, { ...r });
+    }
+  }
+
+  async listGoalActualSpends(workspaceId: string, goalIds: string[]): Promise<Record<string, number>> {
+    const wanted = new Set(goalIds);
+    const out: Record<string, number> = {};
+    for (const id of goalIds) out[id] = 0;
+    for (const row of this.dailySpend.values()) {
+      if (row.workspaceId === workspaceId && row.goalId && wanted.has(row.goalId)) {
+        out[row.goalId] = (out[row.goalId] ?? 0) + row.spend;
+      }
+    }
+    return out;
+  }
+
+  async markCampaignSyncResult(workspaceId: string, probaCampaignId: string, ok: boolean, nowIso: string): Promise<void> {
+    const k = this.key(workspaceId, probaCampaignId);
+    if (ok) {
+      this.syncBackoff.delete(k);
+      return;
+    }
+    const prev = this.syncBackoff.get(k);
+    const errorCount = (prev?.errorCount ?? 0) + 1;
+    const backoffMinutes = Math.min(24 * 60, 15 * Math.pow(4, Math.min(errorCount - 1, 3)));
+    const nextRetryAt = new Date(Date.parse(nowIso) + backoffMinutes * 60 * 1000).toISOString();
+    this.syncBackoff.set(k, { errorCount, nextRetryAt });
   }
 
   async listActiveWorkspaceCampaigns(workspaceId: string): Promise<CampaignRecord[]> {

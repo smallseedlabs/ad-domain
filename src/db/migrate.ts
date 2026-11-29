@@ -15,6 +15,7 @@ export interface Migration {
 export const migrations: Migration[] = [
   { id: 1, name: 'ads_foundation', file: '001_ads_foundation.sql' },
   { id: 2, name: 'budget_ledger', file: '002_budget_ledger.sql' },
+  { id: 3, name: 'spend_tracking', file: '003_spend_tracking.sql' },
 ];
 
 export async function runMigrations(pool: Pool, schema = 'ads'): Promise<{ applied: number[] }> {
