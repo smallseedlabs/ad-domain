@@ -203,7 +203,19 @@ export class MetaAdsAdapter implements ProviderAdapter {
       const targetId = command.providerAdGroupId || command.providerCampaignId;
       if (!targetId) return { kind: 'refused', code: 'missing_mapping', message: 'No Meta ad set or campaign ID mapped' };
       const dailyBudget = typeof command.args.dailyBudget === 'number' ? command.args.dailyBudget : undefined;
-      if (!dailyBudget || dailyBudget < 1) return { kind: 'refused', code: 'invalid_budget', message: 'Meta dailyBudget must be at least 1' };
+      if (!dailyBudget || dailyBudget <= 0) return { kind: 'refused', code: 'invalid_budget', message: 'Meta dailyBudget must be positive' };
+      const expectedCurrency = (command.currency ?? command.args.currency)?.toUpperCase();
+      if (expectedCurrency) {
+        const accountCurr = await this.accountCurrency();
+        if (!accountCurr) return { kind: 'refused', code: 'provider_unavailable', message: 'Could not read Meta ad account currency' };
+        if (accountCurr !== expectedCurrency) {
+          return {
+            kind: 'refused',
+            code: 'currency_mismatch',
+            message: `Meta ad account ${this.accountId} currency (${accountCurr}) does not match campaign currency (${expectedCurrency})`,
+          };
+        }
+      }
       const res = await this.post(targetId, { daily_budget: Math.round(dailyBudget * 100) });
       if (res.kind === 'timeout') return { kind: 'ambiguous', code: 'provider_timeout', message: 'Meta budget update timed out' };
       if (res.status === 401 || res.status === 403) return { kind: 'refused', code: 'provider_unauthorized', message: 'Meta token unauthorized' };
@@ -225,7 +237,7 @@ export class MetaAdsAdapter implements ProviderAdapter {
     }
 
     const args = command.args;
-    const accountRes = await this.get(`${this.accountId}?fields=id,account_status`);
+    const accountRes = await this.get(`${this.accountId}?fields=id,account_status,currency`);
     if (accountRes.kind === 'timeout') return { kind: 'refused', code: 'provider_unavailable', message: 'Meta account check timed out' };
     const accountErr = (accountRes.body as { error?: { code?: number; type?: string } } | null)?.error;
     if (
@@ -239,6 +251,23 @@ export class MetaAdsAdapter implements ProviderAdapter {
     }
     if ((accountRes.body as { account_status?: number } | null)?.account_status !== 1) {
       return { kind: 'refused', code: 'billing_not_ready', message: 'Meta ad account is not active or lacks a funding source' };
+    }
+    const rawCurrency = (accountRes.body as { currency?: unknown } | null)?.currency;
+    if (typeof rawCurrency !== 'string' || !/^[A-Za-z]{3}$/.test(rawCurrency)) {
+      return { kind: 'refused', code: 'provider_unavailable', message: 'Could not read Meta ad account currency' };
+    }
+    const accountCurr = rawCurrency.toUpperCase();
+    this.currencyCache = accountCurr;
+    const campaignCurr = (args.currency ?? command.currency)?.toUpperCase();
+    if (!campaignCurr) {
+      return { kind: 'refused', code: 'invalid_currency', message: 'Campaign currency is required for Meta campaign creation' };
+    }
+    if (accountCurr !== campaignCurr) {
+      return {
+        kind: 'refused',
+        code: 'currency_mismatch',
+        message: `Meta ad account ${this.accountId} currency (${accountCurr}) does not match campaign currency (${campaignCurr})`,
+      };
     }
 
     let pageId = args.providerProfileId;

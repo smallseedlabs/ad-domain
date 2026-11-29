@@ -70,7 +70,7 @@ describe('targeting contract: approved targeting is applied exactly or refused',
 
   it('Meta create sends every requested field (countries, ages, interests, locales) or refuses with no writes', async () => {
     const ok = new ScriptedHttpTransport([
-      { status: 200, body: { id: 'act_1', account_status: 1 } },
+      { status: 200, body: { id: 'act_1', account_status: 1, currency: 'GBP' } },
       { status: 200, body: { data: [{ id: 'page_1', name: 'P' }] } },
       { status: 200, body: { data: [{ id: '600', name: 'Travel' }] } },
       { status: 200, body: { data: [{ key: 24, name: 'English (UK)' }, { key: 6, name: 'English (US)' }, { key: 9, name: 'French' }] } },
@@ -93,7 +93,7 @@ describe('targeting contract: approved targeting is applied exactly or refused',
     });
 
     const unresolved = new ScriptedHttpTransport([
-      { status: 200, body: { id: 'act_1', account_status: 1 } },
+      { status: 200, body: { id: 'act_1', account_status: 1, currency: 'GBP' } },
       { status: 200, body: { data: [{ id: 'page_1', name: 'P' }] } },
       { status: 200, body: { data: [] } },
     ]);
@@ -106,7 +106,7 @@ describe('targeting contract: approved targeting is applied exactly or refused',
 
   it('a refused ad set is never retried with narrower targeting', async () => {
     const http = new ScriptedHttpTransport([
-      { status: 200, body: { id: 'act_1', account_status: 1 } },
+      { status: 200, body: { id: 'act_1', account_status: 1, currency: 'GBP' } },
       { status: 200, body: { data: [{ id: 'page_1', name: 'P' }] } },
       { status: 200, body: { images: { a: { hash: 'h' } } } },
       { status: 200, body: { id: 'c' } },

@@ -54,6 +54,7 @@ export interface ProviderCommand {
   providerCampaignId?: string;
   providerAdGroupId?: string;
   providerAdId?: string;
+  currency?: string;
   initiatedBy?: ActionInitiator;
 }
 

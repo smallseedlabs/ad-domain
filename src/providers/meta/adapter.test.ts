@@ -34,7 +34,7 @@ function createCommand(overrides: Partial<ProviderCommand> = {}): ProviderComman
 describe('MetaAdsAdapter', () => {
   it('uploads image creative and launches campaign -> adset -> adcreative -> ad', async () => {
     const http = new ScriptedHttpTransport([
-      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { id: 'act_123', account_status: 1, currency: 'USD' } },
       { status: 200, body: { data: [{ id: 'page_1', name: 'SmallSeed' }] } },
       { status: 200, body: { images: { 'hero.png': { hash: 'hash_img_1' } } } },
       { status: 200, body: { id: 'meta_cmp_1' } },
@@ -68,7 +68,7 @@ describe('MetaAdsAdapter', () => {
 
   it('uploads mp4 video creative to advideos and creates video_data adcreative', async () => {
     const http = new ScriptedHttpTransport([
-      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { id: 'act_123', account_status: 1, currency: 'USD' } },
       { status: 200, body: { data: [{ id: 'page_1' }] } },
       { status: 200, body: { id: 'vid_99' } },
       { status: 200, body: { id: 'meta_cmp_2' } },
@@ -159,7 +159,7 @@ describe('MetaAdsAdapter', () => {
 
   it('cleans up partial campaign when ad create is refused', async () => {
     const http = new ScriptedHttpTransport([
-      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { id: 'act_123', account_status: 1, currency: 'GBP' } },
       { status: 200, body: { data: [{ id: 'page_1', name: 'SmallSeed' }] } },
       { status: 200, body: { id: 'meta_cmp_orphan' } },
       { status: 200, body: { id: 'meta_set_1' } },
@@ -191,7 +191,7 @@ describe('MetaAdsAdapter', () => {
 
   it('H0-05: launches Meta campaign/adset/ad PAUSED, supports lifetime_budget + end_time, and rejects missing geo or budget', async () => {
     const adapter = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, new ScriptedHttpTransport([
-      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { id: 'act_123', account_status: 1, currency: 'USD' } },
       { status: 200, body: { data: [{ id: 'page_1', name: 'SmallSeed' }] } },
     ]));
     const missingGeo = await adapter.mutate(
@@ -212,7 +212,7 @@ describe('MetaAdsAdapter', () => {
     expect(missingGeo).toMatchObject({ kind: 'refused', code: 'missing_targeting' });
 
     const adapterNoBudget = new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, new ScriptedHttpTransport([
-      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { id: 'act_123', account_status: 1, currency: 'USD' } },
       { status: 200, body: { data: [{ id: 'page_1', name: 'SmallSeed' }] } },
     ]));
     const missingBudget = await adapterNoBudget.mutate(
@@ -232,7 +232,7 @@ describe('MetaAdsAdapter', () => {
     expect(missingBudget).toMatchObject({ kind: 'refused', code: 'missing_budget' });
 
     const http = new ScriptedHttpTransport([
-      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { id: 'act_123', account_status: 1, currency: 'USD' } },
       { status: 200, body: { data: [{ id: 'page_1', name: 'SmallSeed' }] } },
       { status: 200, body: { id: 'meta_cmp_paused' } },
       { status: 200, body: { id: 'meta_set_paused' } },
@@ -268,7 +268,7 @@ describe('MetaAdsAdapter', () => {
 
   it('falls back to link_data.picture when /adimages lacks capability (#3) and resolves interest targeting + full resume', async () => {
     const http = new ScriptedHttpTransport([
-      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { id: 'act_123', account_status: 1, currency: 'GBP' } },
       { status: 200, body: { data: [{ id: 'page_1', name: 'SmallSeed' }] } },
       { status: 200, body: { data: [{ id: '6003139266461', name: 'SaaS' }] } },
       { status: 400, body: { error: { code: 3, message: '(#3) Application does not have the capability to make this API call.' } } },
@@ -355,7 +355,7 @@ describe('MetaAdsAdapter', () => {
 describe('G1 invariant: Meta creates are PAUSED, capped and end-dated', () => {
   const okScript = () =>
     new ScriptedHttpTransport([
-      { status: 200, body: { id: 'act_123', account_status: 1 } },
+      { status: 200, body: { id: 'act_123', account_status: 1, currency: 'GBP' } },
       { status: 200, body: { data: [{ id: 'page_1' }] } },
       { status: 200, body: { images: { a: { hash: 'h1' } } } },
       { status: 200, body: { id: 'meta_cmp_9' } },
@@ -432,5 +432,67 @@ describe('Meta Insights currency', () => {
     ]);
     const res = await new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http).fetchCampaignMetrics(query);
     expect(res).toMatchObject({ kind: 'refused', code: 'provider_unavailable' });
+  });
+
+  it('refuses ads.create_campaign with currency_mismatch when account currency differs from campaign currency', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { id: 'act_123', account_status: 1, currency: 'AED' } },
+    ]);
+    const res = await new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http).mutate(
+      createCommand({
+        args: {
+          ...createCommand().args,
+          currency: 'GBP',
+        },
+      })
+    );
+    expect(res).toMatchObject({ kind: 'refused', code: 'currency_mismatch' });
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('refuses ads.create_campaign fail-closed when account currency is missing', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { id: 'act_123', account_status: 1 } },
+    ]);
+    const res = await new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, http).mutate(createCommand());
+    expect(res).toMatchObject({ kind: 'refused', code: 'provider_unavailable' });
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('allows ads.update_campaign with sub-1 dailyBudget when currency matches and refuses currency_mismatch', async () => {
+    const httpOk = new ScriptedHttpTransport([
+      { status: 200, body: { id: 'act_123', currency: 'GBP' } },
+      { status: 200, body: { success: true } },
+    ]);
+    const okRes = await new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, httpOk).mutate({
+      workspaceId: 'ws_1',
+      userId: 'u_1',
+      verb: 'ads.update_campaign',
+      platform: 'meta',
+      probaCampaignId: 'pc_1',
+      providerCampaignId: 'cmp_1',
+      providerAdGroupId: 'set_1',
+      currency: 'GBP',
+      args: { verb: 'ads.update_campaign', probaCampaignId: 'pc_1', dailyBudget: 0.75 },
+    });
+    expect(okRes.kind).toBe('success');
+    expect(JSON.parse(httpOk.calls[1]!.body ?? '{}').daily_budget).toBe(75);
+
+    const httpMismatch = new ScriptedHttpTransport([
+      { status: 200, body: { id: 'act_123', currency: 'AED' } },
+    ]);
+    const mismatchRes = await new MetaAdsAdapter({ accessToken: 'tok', adAccountId: 'act_123' }, httpMismatch).mutate({
+      workspaceId: 'ws_1',
+      userId: 'u_1',
+      verb: 'ads.update_campaign',
+      platform: 'meta',
+      probaCampaignId: 'pc_1',
+      providerCampaignId: 'cmp_1',
+      providerAdGroupId: 'set_1',
+      currency: 'GBP',
+      args: { verb: 'ads.update_campaign', probaCampaignId: 'pc_1', dailyBudget: 2 },
+    });
+    expect(mismatchRes).toMatchObject({ kind: 'refused', code: 'currency_mismatch' });
+    expect(httpMismatch.calls).toHaveLength(1);
   });
 });
