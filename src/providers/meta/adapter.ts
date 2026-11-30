@@ -447,32 +447,52 @@ export class MetaAdsAdapter implements ProviderAdapter {
     }
 
     const ctaType = args.ctaType ?? 'LEARN_MORE';
-    const storySpec = videoId
-      ? {
-          page_id: pageId,
-          video_data: {
-            video_id: videoId,
-            title: creative?.headline ?? args.name,
-            message: creative?.body ?? creative?.headline ?? args.name,
-            call_to_action: { type: ctaType, value: { link: landingPageUrl } },
-          },
-        }
-      : {
-          page_id: pageId,
-          link_data: {
-            link: landingPageUrl,
-            name: creative?.headline ?? args.name,
-            message: creative?.body ?? creative?.headline ?? args.name,
-            ...(imageHash ? { image_hash: imageHash } : fallbackPictureUrl ? { picture: fallbackPictureUrl } : {}),
-            call_to_action: { type: ctaType, value: { link: landingPageUrl } },
-          },
-        };
+    const isInstagramDestination = (() => {
+      if (!landingPageUrl) return false;
+      try {
+        const host = new URL(landingPageUrl).hostname.toLowerCase();
+        return host === 'instagram.com' || host.endsWith('.instagram.com');
+      } catch {
+        return false;
+      }
+    })();
+    const makeStorySpec = (includeCta: boolean) =>
+      videoId
+        ? {
+            page_id: pageId,
+            video_data: {
+              video_id: videoId,
+              title: creative?.headline ?? args.name,
+              message: creative?.body ?? creative?.headline ?? args.name,
+              ...(includeCta ? { call_to_action: { type: ctaType, value: { link: landingPageUrl } } } : {}),
+            },
+          }
+        : {
+            page_id: pageId,
+            link_data: {
+              link: landingPageUrl,
+              name: creative?.headline ?? args.name,
+              message: creative?.body ?? creative?.headline ?? args.name,
+              ...(imageHash ? { image_hash: imageHash } : fallbackPictureUrl ? { picture: fallbackPictureUrl } : {}),
+              ...(includeCta && !isInstagramDestination
+                ? { call_to_action: { type: ctaType, value: { link: landingPageUrl } } }
+                : {}),
+            },
+          };
 
-    const crRes = await this.post(`${this.accountId}/adcreatives`, {
+    let crRes = await this.post(`${this.accountId}/adcreatives`, {
       name: `${args.name} Creative`,
-      object_story_spec: storySpec,
+      object_story_spec: makeStorySpec(true),
     });
     if (crRes.kind === 'timeout') return { kind: 'ambiguous', code: 'provider_timeout', message: 'Meta ad creative create timed out' };
+    const crSubcode = (crRes.body as { error?: { error_subcode?: number } } | null)?.error?.error_subcode;
+    if (crRes.status >= 400 && crSubcode === 2446433) {
+      crRes = await this.post(`${this.accountId}/adcreatives`, {
+        name: `${args.name} Creative`,
+        object_story_spec: makeStorySpec(false),
+      });
+      if (crRes.kind === 'timeout') return { kind: 'ambiguous', code: 'provider_timeout', message: 'Meta ad creative create timed out' };
+    }
     const creativeId = (crRes.body as { id?: string } | null)?.id;
     if (crRes.status >= 400 || !creativeId) {
       await this.cleanupCampaign(campaignId);
