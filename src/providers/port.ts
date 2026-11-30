@@ -34,7 +34,7 @@ export interface ProviderAttribution {
 
 export type ProviderOutcome = (
   | { kind: 'success'; mapping: ProviderMapping }
-  | { kind: 'refused'; code: string; message: string }
+  | { kind: 'refused'; code: string; message: string; details?: Record<string, unknown> }
   | { kind: 'ambiguous'; code: string; message: string }
   | { kind: 'unconfigured'; message: string }
 ) & { attribution?: ProviderAttribution };

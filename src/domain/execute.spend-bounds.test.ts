@@ -151,4 +151,69 @@ describe('G1 invariant: execute never sends an uncapped or open-ended create to 
     ).rejects.toThrow(/future/);
     expect(seen).toHaveLength(0);
   });
+
+  it('filters actual-spend guards by currency and rejects mixed-currency untagged queries', async () => {
+    const store = new MemoryStore();
+    await store.withTransaction(async (tx) => {
+      await tx.upsertAccount({ workspaceId: FIXTURE_WORKSPACE, platform: 'reddit', accountId: 'act_1', status: 'ready' });
+    });
+    const today = new Date().toISOString().slice(0, 10);
+    await store.upsertCampaignDailySpend([
+      {
+        workspaceId: FIXTURE_WORKSPACE,
+        goalId: FIXTURE_GOAL_ID,
+        probaCampaignId: '22222222-2222-4222-8222-222222222222',
+        platform: 'meta',
+        spendDate: today,
+        spend: 500,
+        impressions: 1000,
+        clicks: 20,
+        conversions: 0,
+        currency: 'GBP',
+      },
+    ]);
+
+    const deps = {
+      config: loadConfig({
+        NODE_ENV: 'test',
+        AUDIT_PUBLISHER: 'log',
+        ADS_MAX_DAILY_BUDGET: '50',
+        ADS_GOAL_LIFETIME_CAP: '100',
+        ADS_MAX_MONTHLY_SPEND: '200',
+      }),
+      store,
+      provider: makeProvider(),
+      clock: fakeClock(),
+      researchAcceptance: { verify: () => ({ ok: true as const, mode: 'fixture' as const }) },
+    };
+    const req = createRequest({ args: { ...createRequest().args, dailyBudget: 5, currency: 'USD' } });
+    const res = await executeCampaignAction(deps, req, CALLER, 'curr-safe-1');
+    // 500 GBP spend must not block a 5 USD campaign under 100 USD caps.
+    expect(res.ok).toBe(true);
+
+    // Calling store queries without currency when both GBP and USD exist throws currency_mismatch.
+    await store.upsertCampaignDailySpend([
+      {
+        workspaceId: FIXTURE_WORKSPACE,
+        goalId: FIXTURE_GOAL_ID,
+        probaCampaignId: '33333333-3333-4333-8333-333333333333',
+        platform: 'reddit',
+        spendDate: today,
+        spend: 10,
+        impressions: 100,
+        clicks: 1,
+        conversions: 0,
+        currency: 'USD',
+      },
+    ]);
+    await expect(
+      store.withTransaction((tx) => tx.getGoalActualSpend!(FIXTURE_WORKSPACE, FIXTURE_GOAL_ID))
+    ).rejects.toMatchObject({ code: 'currency_mismatch' });
+    await expect(
+      store.withTransaction((tx) => tx.getWorkspaceMonthSpend!(FIXTURE_WORKSPACE, `${today.slice(0, 7)}-01`))
+    ).rejects.toMatchObject({ code: 'currency_mismatch' });
+    await expect(store.listGoalActualSpends(FIXTURE_WORKSPACE, [FIXTURE_GOAL_ID])).rejects.toMatchObject({
+      code: 'currency_mismatch',
+    });
+  });
 });
