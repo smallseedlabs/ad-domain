@@ -250,8 +250,10 @@ function txImpl(client: Queryable): AdsTx {
         other_currency: number;
       }>(
         `WITH active_reserves AS (
-           SELECT r.*
+           SELECT r.*, c.status AS campaign_status
            FROM ads.budget_ledger r
+           LEFT JOIN ads.campaigns c
+             ON c.workspace_id = r.workspace_id AND c.proba_campaign_id::text = r.campaign_id
            WHERE r.workspace_id = $1
              AND r.kind = 'reserve'
              AND NOT EXISTS (
@@ -263,10 +265,10 @@ function txImpl(client: Queryable): AdsTx {
          )
          SELECT
            COALESCE(SUM(CASE WHEN goal_id = $2 THEN amount_usd ELSE 0 END), 0) AS goal_lifetime,
-           COALESCE(SUM(CASE WHEN goal_id = $2 THEN daily_allocation_usd ELSE 0 END), 0) AS goal_daily,
-           COALESCE(SUM(daily_allocation_usd), 0) AS account_daily,
-           COUNT(DISTINCT CASE WHEN goal_id = $2 THEN campaign_id ELSE NULL END)::int AS goal_live_count,
-           COUNT(*) FILTER (WHERE currency <> $3)::int AS other_currency
+           COALESCE(SUM(CASE WHEN goal_id = $2 AND COALESCE(campaign_status, 'active') NOT IN ('paused', 'failed') THEN daily_allocation_usd ELSE 0 END), 0) AS goal_daily,
+           COALESCE(SUM(CASE WHEN COALESCE(campaign_status, 'active') NOT IN ('paused', 'failed') THEN daily_allocation_usd ELSE 0 END), 0) AS account_daily,
+           COUNT(DISTINCT CASE WHEN goal_id = $2 AND COALESCE(campaign_status, 'active') = 'active' THEN campaign_id ELSE NULL END)::int AS goal_live_count,
+           COUNT(*) FILTER (WHERE currency <> $3 AND COALESCE(campaign_status, 'active') NOT IN ('paused', 'failed'))::int AS other_currency
          FROM active_reserves`,
         [input.workspaceId, input.goalId, input.currency]
       );

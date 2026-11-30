@@ -156,16 +156,20 @@ export class MemoryStore implements AdsStore {
             message: `Workspace has live reservations in another currency than ${input.currency}; Ads never adds amounts across currencies.`,
           };
         }
+        const isDailyActive = (e: LedgerEntryRecord) => {
+          if (!e.campaignId) return true;
+          const camp = this.campaigns.get(this.key(e.workspaceId, e.campaignId));
+          return !camp || (camp.status !== 'paused' && camp.status !== 'failed');
+        };
         const goalReservedLifetimeUsd = activeReservations
           .filter((e) => e.goalId === input.goalId)
           .reduce((sum, e) => sum + e.amountUsd, 0);
         const goalReservedDailyUsd = activeReservations
-          .filter((e) => e.goalId === input.goalId)
+          .filter((e) => e.goalId === input.goalId && isDailyActive(e))
           .reduce((sum, e) => sum + e.dailyAllocationUsd, 0);
-        const accountReservedDailyUsd = activeReservations.reduce(
-          (sum, e) => sum + e.dailyAllocationUsd,
-          0
-        );
+        const accountReservedDailyUsd = activeReservations
+          .filter(isDailyActive)
+          .reduce((sum, e) => sum + e.dailyAllocationUsd, 0);
         const goalLiveCampaignCount = new Set(
           activeReservations
             .filter((e) => e.goalId === input.goalId && e.campaignId)
