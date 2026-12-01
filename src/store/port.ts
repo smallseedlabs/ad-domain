@@ -123,8 +123,8 @@ export interface AdsTx {
     nowIso: string;
   }): Promise<void>;
   getCampaignTodaySpend?(workspaceId: string, probaCampaignId: string, spendDate: string): Promise<number>;
-  getGoalActualSpend?(workspaceId: string, goalId: string): Promise<number>;
-  getWorkspaceMonthSpend?(workspaceId: string, monthStartDate: string): Promise<number>;
+  getGoalActualSpend?(workspaceId: string, goalId: string, currency?: string): Promise<number>;
+  getWorkspaceMonthSpend?(workspaceId: string, monthStartDate: string, currency?: string): Promise<number>;
 }
 
 /** Campaign statuses the metrics sync reads reports for (read-only; never drafts, failed or ambiguous rows). */
@@ -165,7 +165,7 @@ export interface AdsStore {
   listMetricsSyncTargets(platform: AdPlatform, limit: number): Promise<CampaignRecord[]>;
   recordMetricsSnapshot?(snapshot: MetricsSnapshotRecord): Promise<void>;
   upsertCampaignDailySpend?(rows: CampaignDailySpendRecord[]): Promise<void>;
-  listGoalActualSpends?(workspaceId: string, goalIds: string[]): Promise<Record<string, number>>;
+  listGoalActualSpends?(workspaceId: string, goalIds: string[], currency?: string): Promise<Record<string, number>>;
   markCampaignSyncResult?(workspaceId: string, probaCampaignId: string, ok: boolean, nowIso: string): Promise<void>;
   listActiveWorkspaceCampaigns?(workspaceId: string): Promise<CampaignRecord[]>;
   ping(): Promise<void>;

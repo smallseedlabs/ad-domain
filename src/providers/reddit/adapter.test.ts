@@ -812,4 +812,140 @@ describe('RedditAdsAdapter [injected-http]', () => {
     const adBody = JSON.parse(adCall!.body ?? '{}') as { data?: { configured_status?: string } };
     expect(adBody.data?.configured_status).toBe('PAUSED');
   });
+
+  it('rebalances LIFETIME_SPEND campaign when only dailyBudget is passed on ads.update_campaign', async () => {
+    const endTime = new Date(Date.now() + 4 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000).toISOString();
+    const http = new ScriptedHttpTransport([
+      // 1. requireOwnedCampaign -> GET /campaigns/cmp_reb
+      { status: 200, body: { data: { id: 'cmp_reb', ad_account_id: ACCOUNT, start_time: '2026-11-01T00:00:00Z', end_time: endTime } } },
+      // 2. fetchCampaignMetrics -> GET /campaigns/cmp_reb
+      { status: 200, body: { data: { id: 'cmp_reb', ad_account_id: ACCOUNT } } },
+      // 3. fetchCampaignMetrics -> POST /ad_accounts/.../reports
+      {
+        status: 200,
+        body: {
+          data: {
+            metrics: [
+              {
+                CAMPAIGN_ID: 'cmp_reb',
+                DATE: '2026-11-28',
+                IMPRESSIONS: 1000,
+                CLICKS: 20,
+                SPEND: 25_000_000,
+                CURRENCY: 'USD',
+                KEY_CONVERSION_TOTAL_COUNT: 0,
+              },
+            ],
+          },
+        },
+      },
+      // 4. updateCampaign -> PATCH /campaigns/cmp_reb
+      { status: 200, body: { data: { id: 'cmp_reb', ad_account_id: ACCOUNT } } },
+      // 5. updateAdGroup -> PATCH /ad_groups/grp_reb
+      { status: 200, body: { data: { id: 'grp_reb' } } },
+    ]);
+    const adapter = new RedditAdsAdapter(redditConfig(), http);
+    const result = await adapter.mutate(
+      createCommand({
+        verb: 'ads.update_campaign',
+        providerCampaignId: 'cmp_reb',
+        providerAdGroupId: 'grp_reb',
+        args: {
+          verb: 'ads.update_campaign',
+          probaCampaignId: '11111111-1111-4111-8111-111111111111',
+          dailyBudget: 10,
+        },
+      })
+    );
+    expect(result.kind).toBe('success');
+    // alreadySpent (25) + dailyBudget (10) * remainingDays (5) = 75 USD = 75_000_000 micros
+    const cmpPatch = http.calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/campaigns/cmp_reb'));
+    const grpPatch = http.calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/ad_groups/grp_reb'));
+    expect(JSON.parse(cmpPatch!.body ?? '{}')).toEqual({ data: { spend_cap: 75_000_000 } });
+    expect(JSON.parse(grpPatch!.body ?? '{}')).toEqual({ data: { goal_value: 75_000_000 } });
+  });
+
+  it('parses budget minimum and currency on 400 provider_refused from POST /ad_groups', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID } } },
+      { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+      { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
+      { status: 400, body: { error: { message: 'goal_value must be at least $5' } } },
+      { status: 200, body: { data: { id: 'cmp_1', configured_status: 'PAUSED' } } },
+    ]);
+    const adapter = new RedditAdsAdapter(redditConfig(), http);
+    const result = await adapter.mutate(
+      createCommand({
+        args: {
+          verb: 'ads.create_campaign',
+          name: 'probe',
+          landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+          dailyBudget: 2,
+          lifetimeBudget: 14,
+          schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
+          currency: 'USD',
+          platform: 'reddit',
+          targeting: { geolocations: ['US'] },
+          providerAccountId: ACCOUNT,
+          providerPostId: FIXTURE_PROVIDER_POST_ID,
+          researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
+        },
+      })
+    );
+    expect(result).toEqual({
+      kind: 'refused',
+      code: 'provider_refused',
+      message: 'goal_value must be at least $5',
+      details: { parsedMinimumDaily: 5, currency: 'USD' },
+    });
+  });
+
+  it('parses budget minimum from micros and preserves refusal when unparseable', async () => {
+    const httpMicros = new ScriptedHttpTransport([
+      { status: 200, body: { data: { id: 'cmp_min', ad_account_id: ACCOUNT } } },
+      { status: 400, body: { error: { message: 'minimum daily budget is 10 EUR' } } },
+    ]);
+    const adapterMicros = new RedditAdsAdapter(redditConfig(), httpMicros);
+    const patchRefusal = await adapterMicros.mutate(
+      createCommand({
+        verb: 'ads.update_campaign',
+        providerCampaignId: 'cmp_min',
+        providerAdGroupId: 'grp_min',
+        args: {
+          verb: 'ads.update_campaign',
+          probaCampaignId: '11111111-1111-4111-8111-111111111111',
+          lifetimeBudget: 5,
+        },
+      })
+    );
+    expect(patchRefusal).toEqual({
+      kind: 'refused',
+      code: 'provider_refused',
+      message: 'minimum daily budget is 10 EUR',
+      details: { parsedMinimumDaily: 10, currency: 'EUR' },
+    });
+
+    const httpUnparseable = new ScriptedHttpTransport([
+      { status: 200, body: { data: { id: 'cmp_unp', ad_account_id: ACCOUNT } } },
+      { status: 400, body: { error: { message: 'invalid targeting parameter' } } },
+    ]);
+    const adapterUnparseable = new RedditAdsAdapter(redditConfig(), httpUnparseable);
+    const unparseableRefusal = await adapterUnparseable.mutate(
+      createCommand({
+        verb: 'ads.update_campaign',
+        providerCampaignId: 'cmp_unp',
+        providerAdGroupId: 'grp_unp',
+        args: {
+          verb: 'ads.update_campaign',
+          probaCampaignId: '11111111-1111-4111-8111-111111111111',
+          lifetimeBudget: 5,
+        },
+      })
+    );
+    expect(unparseableRefusal).toEqual({
+      kind: 'refused',
+      code: 'provider_refused',
+      message: 'invalid targeting parameter',
+    });
+  });
 });

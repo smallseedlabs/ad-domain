@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DomainRefusedError } from '../errors.js';
 import type { AuditEvent } from '../protocol.js';
 import type { AdPlatform } from '../types/http.js';
 import {
@@ -155,16 +156,20 @@ export class MemoryStore implements AdsStore {
             message: `Workspace has live reservations in another currency than ${input.currency}; Ads never adds amounts across currencies.`,
           };
         }
+        const isDailyActive = (e: LedgerEntryRecord) => {
+          if (!e.campaignId) return true;
+          const camp = this.campaigns.get(this.key(e.workspaceId, e.campaignId));
+          return !camp || (camp.status !== 'paused' && camp.status !== 'failed');
+        };
         const goalReservedLifetimeUsd = activeReservations
           .filter((e) => e.goalId === input.goalId)
           .reduce((sum, e) => sum + e.amountUsd, 0);
         const goalReservedDailyUsd = activeReservations
-          .filter((e) => e.goalId === input.goalId)
+          .filter((e) => e.goalId === input.goalId && isDailyActive(e))
           .reduce((sum, e) => sum + e.dailyAllocationUsd, 0);
-        const accountReservedDailyUsd = activeReservations.reduce(
-          (sum, e) => sum + e.dailyAllocationUsd,
-          0
-        );
+        const accountReservedDailyUsd = activeReservations
+          .filter(isDailyActive)
+          .reduce((sum, e) => sum + e.dailyAllocationUsd, 0);
         const goalLiveCampaignCount = new Set(
           activeReservations
             .filter((e) => e.goalId === input.goalId && e.campaignId)
@@ -266,17 +271,43 @@ export class MemoryStore implements AdsStore {
         const row = this.dailySpend.get(`${workspaceId}:${probaCampaignId}:${spendDate}`);
         return row ? row.spend : 0;
       },
-      getGoalActualSpend: async (workspaceId, goalId) => {
+      getGoalActualSpend: async (workspaceId, goalId, currency) => {
         let total = 0;
+        let seenCurrency: string | undefined;
         for (const row of this.dailySpend.values()) {
-          if (row.workspaceId === workspaceId && row.goalId === goalId) total += row.spend;
+          if (row.workspaceId !== workspaceId || row.goalId !== goalId) continue;
+          if (currency) {
+            if (row.currency === currency) total += row.spend;
+          } else {
+            if (seenCurrency && seenCurrency !== row.currency) {
+              throw new DomainRefusedError(
+                'currency_mismatch',
+                `Goal ${goalId} has daily spend in multiple currencies (${seenCurrency}, ${row.currency}); Ads never adds amounts across currencies.`
+              );
+            }
+            seenCurrency = row.currency;
+            total += row.spend;
+          }
         }
         return total;
       },
-      getWorkspaceMonthSpend: async (workspaceId, monthStartDate) => {
+      getWorkspaceMonthSpend: async (workspaceId, monthStartDate, currency) => {
         let total = 0;
+        let seenCurrency: string | undefined;
         for (const row of this.dailySpend.values()) {
-          if (row.workspaceId === workspaceId && row.spendDate >= monthStartDate) total += row.spend;
+          if (row.workspaceId !== workspaceId || row.spendDate < monthStartDate) continue;
+          if (currency) {
+            if (row.currency === currency) total += row.spend;
+          } else {
+            if (seenCurrency && seenCurrency !== row.currency) {
+              throw new DomainRefusedError(
+                'currency_mismatch',
+                `Workspace ${workspaceId} has monthly spend in multiple currencies (${seenCurrency}, ${row.currency}); Ads never adds amounts across currencies.`
+              );
+            }
+            seenCurrency = row.currency;
+            total += row.spend;
+          }
         }
         return total;
       },
@@ -318,12 +349,24 @@ export class MemoryStore implements AdsStore {
     }
   }
 
-  async listGoalActualSpends(workspaceId: string, goalIds: string[]): Promise<Record<string, number>> {
+  async listGoalActualSpends(workspaceId: string, goalIds: string[], currency?: string): Promise<Record<string, number>> {
     const wanted = new Set(goalIds);
     const out: Record<string, number> = {};
     for (const id of goalIds) out[id] = 0;
+    const seenCurrency = new Map<string, string>();
     for (const row of this.dailySpend.values()) {
-      if (row.workspaceId === workspaceId && row.goalId && wanted.has(row.goalId)) {
+      if (row.workspaceId !== workspaceId || !row.goalId || !wanted.has(row.goalId)) continue;
+      if (currency) {
+        if (row.currency === currency) out[row.goalId] = (out[row.goalId] ?? 0) + row.spend;
+      } else {
+        const prev = seenCurrency.get(row.goalId);
+        if (prev && prev !== row.currency) {
+          throw new DomainRefusedError(
+            'currency_mismatch',
+            `Goal ${row.goalId} has daily spend in multiple currencies (${prev}, ${row.currency}); Ads never adds amounts across currencies.`
+          );
+        }
+        seenCurrency.set(row.goalId, row.currency);
         out[row.goalId] = (out[row.goalId] ?? 0) + row.spend;
       }
     }

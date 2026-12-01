@@ -35,10 +35,11 @@ async function checkActualSpendGuards(
   goalId: string,
   requestedLifetimeDelta: number,
   requestedDailyDelta: number,
-  caps: GoalLedgerCaps
+  caps: GoalLedgerCaps,
+  currency: string
 ): Promise<AdsDomainResult | null> {
   if (tx.getGoalActualSpend) {
-    const goalActualSpent = await tx.getGoalActualSpend(workspaceId, goalId);
+    const goalActualSpent = await tx.getGoalActualSpend(workspaceId, goalId, currency);
     if (
       goalActualSpent >= caps.goalLifetimeCapUsd ||
       (requestedLifetimeDelta > 0 && goalActualSpent + requestedLifetimeDelta > caps.goalLifetimeCapUsd)
@@ -52,7 +53,7 @@ async function checkActualSpendGuards(
   if (deps.config.ads.maxMonthlySpend !== null && tx.getWorkspaceMonthSpend && requestedDailyDelta > 0) {
     const nowIso = deps.clock.now().toISOString();
     const monthStartDate = `${nowIso.slice(0, 7)}-01`;
-    const monthSpend = await tx.getWorkspaceMonthSpend(workspaceId, monthStartDate);
+    const monthSpend = await tx.getWorkspaceMonthSpend(workspaceId, monthStartDate, currency);
     if (monthSpend + requestedDailyDelta > deps.config.ads.maxMonthlySpend) {
       return fail(
         'budget_cap',
@@ -372,7 +373,8 @@ async function executeOnce(
           goalId,
           lifetimeAllocationUsd,
           dailyAllocationUsd,
-          caps
+          caps,
+          args.currency!
         );
         if (actualGuard) {
           await finishRejected(tx, deps, request, idempotencyKey, args, actualGuard);
@@ -449,7 +451,8 @@ async function executeOnce(
             goalId,
             dailyDelta,
             dailyDelta,
-            caps
+            caps,
+            existing.currency
           );
           if (actualGuard) {
             await finishRejected(tx, deps, request, idempotencyKey, args, actualGuard);
@@ -487,7 +490,7 @@ async function executeOnce(
             }
             const storedCaps = await tx.getGoalBudgetCaps(request.workspaceId, goalId);
             const caps = resolveLedgerCaps({ ...deps.config.ads, accountDailyCap: deps.config.ads.maxDailyBudget }, storedCaps);
-            const actualGuard = await checkActualSpendGuards(tx, deps, request.workspaceId, goalId, 0, need, caps);
+            const actualGuard = await checkActualSpendGuards(tx, deps, request.workspaceId, goalId, 0, need, caps, existing.currency);
             if (actualGuard) {
               await finishRejected(tx, deps, request, idempotencyKey, args, actualGuard);
               return { kind: 'done' as const, result: actualGuard };
@@ -632,7 +635,12 @@ async function executeOnce(
           campaignId: current.probaCampaignId,
           clock: deps.clock,
           errorCode: outcome.code,
-          details: { verb: parsed.verb, refusedBy: 'provider', ...attributionDetails(request.initiatedBy, outcome.attribution) },
+          details: {
+            verb: parsed.verb,
+            refusedBy: 'provider',
+            ...attributionDetails(request.initiatedBy, outcome.attribution),
+            ...(outcome.details ?? {}),
+          },
         })
       );
       await tx.updateCampaignCas(request.workspaceId, current.probaCampaignId, current.version, {

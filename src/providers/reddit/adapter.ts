@@ -54,6 +54,43 @@ function servableInstrument(rows: Record<string, unknown>[]): Record<string, unk
   return rows.find((row) => row.is_servable === true);
 }
 
+const MINIMUM_PHRASE_RE = /(?:minimum|at\s+least|must\s+be\s+>=?|cannot\s+be\s+less\s+than|below\s+(?:the\s+)?minimum)/i;
+const BUDGET_CONTEXT_RE = /(?:budget|goal_value|spend_cap|daily|spend|\$|USD|EUR|GBP|CAD|AUD|JPY|INR|CHF|SEK|NOK|DKK|NZD|SGD|HKD|MXN|BRL)/i;
+const CURRENCY_CODE_RE = /\b(USD|EUR|GBP|CAD|AUD|JPY|INR|CHF|SEK|NOK|DKK|NZD|SGD|HKD|MXN|BRL)\b/i;
+const AMOUNT_AFTER_MIN_RE =
+  /(?:minimum|at\s+least|must\s+be\s+>=?|cannot\s+be\s+less\s+than|below\s+(?:the\s+)?minimum)[^0-9$\n]{0,60}?(\$|USD|EUR|GBP|CAD|AUD|JPY|INR|CHF|SEK|NOK|DKK|NZD|SGD|HKD|MXN|BRL)?\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(USD|EUR|GBP|CAD|AUD|JPY|INR|CHF|SEK|NOK|DKK|NZD|SGD|HKD|MXN|BRL)?/i;
+
+export function parseRedditBudgetMinimum(
+  message: string
+): { parsedMinimumDaily?: number; currency?: string } | undefined {
+  if (!MINIMUM_PHRASE_RE.test(message) || !BUDGET_CONTEXT_RE.test(message)) {
+    return undefined;
+  }
+  const match = AMOUNT_AFTER_MIN_RE.exec(message);
+  if (!match) return undefined;
+
+  const prefixSymbol = match[1];
+  const rawNumber = match[2]?.replace(/,/g, '');
+  const suffixCode = match[3];
+  let amount = Number(rawNumber);
+  if (!Number.isFinite(amount) || amount <= 0) return undefined;
+
+  const explicitCode =
+    (suffixCode ? suffixCode.toUpperCase() : undefined) ??
+    (prefixSymbol && prefixSymbol !== '$' ? prefixSymbol.toUpperCase() : undefined) ??
+    CURRENCY_CODE_RE.exec(message)?.[1]?.toUpperCase();
+  const currency = explicitCode ?? (prefixSymbol === '$' ? 'USD' : undefined);
+
+  if (!prefixSymbol && !explicitCode && (/\bmicros?\b/i.test(message) || (/\b(?:goal_value|spend_cap)\b/i.test(message) && amount >= 100_000))) {
+    amount = Math.round((amount / 1_000_000) * 100) / 100;
+  }
+
+  return {
+    parsedMinimumDaily: amount,
+    ...(currency ? { currency } : {}),
+  };
+}
+
 function httpKindToOutcome(kind: RedditHttpKind, message: string): ProviderOutcome | null {
   if (kind === 'ok') return null;
   if (kind === 'ambiguous' || kind === 'timeout') {
@@ -68,7 +105,10 @@ function httpKindToOutcome(kind: RedditHttpKind, message: string): ProviderOutco
   if (kind === 'not_found') {
     return { kind: 'refused', code: 'ownership_mismatch', message };
   }
-  return { kind: 'refused', code: 'provider_refused', message };
+  const parsedMinimum = parseRedditBudgetMinimum(message);
+  return parsedMinimum
+    ? { kind: 'refused', code: 'provider_refused', message, details: parsedMinimum }
+    : { kind: 'refused', code: 'provider_refused', message };
 }
 
 /**
@@ -688,7 +728,9 @@ export class RedditAdsAdapter implements ProviderAdapter {
     };
   }
 
-  private async requireOwnedCampaign(command: ProviderCommand): Promise<ProviderOutcome | { id: string }> {
+  private async requireOwnedCampaign(
+    command: ProviderCommand
+  ): Promise<ProviderOutcome | { id: string; data: Record<string, unknown> }> {
     const campaignId = command.providerCampaignId;
     if (!campaignId) {
       return { kind: 'refused', code: 'ownership_mismatch', message: 'campaign is not mapped to a Reddit campaign id' };
@@ -701,7 +743,7 @@ export class RedditAdsAdapter implements ProviderAdapter {
     if (remoteAccount && remoteAccount !== this.reddit.adAccountId) {
       return { kind: 'refused', code: 'ownership_mismatch', message: 'Reddit campaign is not in the configured ad account' };
     }
-    return { id: campaignId };
+    return { id: campaignId, data: remote.data ?? {} };
   }
 
   private async setStatus(command: ProviderCommand, status: 'ACTIVE' | 'PAUSED'): Promise<ProviderOutcome> {
@@ -738,8 +780,79 @@ export class RedditAdsAdapter implements ProviderAdapter {
       typeof (command.args as { lifetimeBudget?: unknown }).lifetimeBudget === 'number'
         ? (command.args as { lifetimeBudget: number }).lifetimeBudget
         : undefined;
+    const dailyBudget = typeof command.args.dailyBudget === 'number' ? command.args.dailyBudget : undefined;
+
+    let targetLifetimeBudget: number | undefined;
     if (typeof explicitLifetime === 'number' && explicitLifetime > 0) {
-      patch.spend_cap = toMicros(explicitLifetime);
+      targetLifetimeBudget = explicitLifetime;
+    } else if (typeof dailyBudget === 'number' && dailyBudget > 0) {
+      if (!command.providerAdGroupId) {
+        return {
+          kind: 'refused',
+          code: 'provider_refused',
+          message: 'campaign has no Reddit ad group mapping; lifetime budget cannot be applied',
+        };
+      }
+      const now = new Date();
+      const periodStart =
+        (typeof owned.data.start_time === 'string' && Number.isFinite(Date.parse(owned.data.start_time))
+          ? owned.data.start_time
+          : undefined) ??
+        (typeof owned.data.created_at === 'string' && Number.isFinite(Date.parse(owned.data.created_at))
+          ? owned.data.created_at
+          : undefined) ??
+        new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      const metricsOutcome = await this.fetchCampaignMetrics({
+        workspaceId: command.workspaceId,
+        userId: command.userId,
+        probaCampaignId: command.probaCampaignId,
+        providerAccountId: this.reddit.adAccountId,
+        providerCampaignId: owned.id,
+        periodStart,
+        periodEnd: now.toISOString(),
+        granularity: 'day',
+        timezone: 'UTC',
+        fetchedAt: now.toISOString(),
+        reportMaxPages: this.reddit.reportMaxPages ?? REDDIT_REPORT_DEFAULT_MAX_PAGES,
+        initiatedBy: command.initiatedBy,
+      });
+      if (metricsOutcome.kind !== 'ok') {
+        return {
+          kind: 'refused',
+          code: metricsOutcome.kind === 'refused' ? metricsOutcome.code : 'provider_unconfigured',
+          message: metricsOutcome.message,
+        };
+      }
+      let alreadySpent = 0;
+      for (const obs of metricsOutcome.observations) {
+        if (typeof obs.metrics.spend === 'number' && Number.isFinite(obs.metrics.spend)) {
+          alreadySpent += obs.metrics.spend;
+        }
+      }
+      const scheduleObj =
+        owned.data.schedule && typeof owned.data.schedule === 'object'
+          ? (owned.data.schedule as Record<string, unknown>)
+          : undefined;
+      const rawEndTime =
+        (typeof owned.data.end_time === 'string' ? owned.data.end_time : undefined) ??
+        (typeof scheduleObj?.end_time === 'string' ? scheduleObj.end_time : undefined) ??
+        command.args.schedule?.endTime;
+      const endMs = rawEndTime ? Date.parse(rawEndTime) : Number.NaN;
+      const remainingDays = Number.isFinite(endMs)
+        ? Math.max(1, Math.ceil((endMs - now.getTime()) / (24 * 60 * 60 * 1000)))
+        : 1;
+      targetLifetimeBudget = Math.round((alreadySpent + dailyBudget * remainingDays) * 100) / 100;
+    }
+
+    if (typeof targetLifetimeBudget === 'number' && targetLifetimeBudget > 0) {
+      if (!command.providerAdGroupId) {
+        return {
+          kind: 'refused',
+          code: 'provider_refused',
+          message: 'campaign has no Reddit ad group mapping; lifetime budget cannot be applied',
+        };
+      }
+      patch.spend_cap = toMicros(targetLifetimeBudget);
     }
     if (Object.keys(patch).length > 0) {
       const campaignPatch = await this.client.updateCampaign(owned.id, patch);
@@ -753,26 +866,13 @@ export class RedditAdsAdapter implements ProviderAdapter {
         );
       }
     }
-    if (typeof explicitLifetime === 'number' && explicitLifetime > 0) {
-      if (!command.providerAdGroupId) {
-        return {
-          kind: 'refused',
-          code: 'provider_refused',
-          message: 'campaign has no Reddit ad group mapping; lifetime budget cannot be applied',
-        };
-      }
+    if (typeof targetLifetimeBudget === 'number' && targetLifetimeBudget > 0 && command.providerAdGroupId) {
       const group = await this.client.updateAdGroup(command.providerAdGroupId, {
-        goal_value: toMicros(explicitLifetime),
+        goal_value: toMicros(targetLifetimeBudget),
       });
       if (group.kind !== 'ok') {
         return httpKindToOutcome(group.kind, group.message) ?? { kind: 'refused', code: 'provider_refused', message: group.message };
       }
-    } else if (typeof command.args.dailyBudget === 'number') {
-      return {
-        kind: 'refused',
-        code: 'invalid_budget',
-        message: 'Reddit LIFETIME_SPEND ad group requires lifetimeBudget on ads.update_campaign; refusing to overwrite lifetime goal_value with a daily rate',
-      };
     }
     if (command.args.landingPageUrl) {
       if (!command.providerAdId) {

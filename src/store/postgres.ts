@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { DomainRefusedError } from '../errors.js';
 import type { AuditEvent } from '../protocol.js';
 import type { AdPlatform } from '../types/http.js';
 import { evaluateLedgerReservation } from '../domain/ledger.js';
@@ -249,8 +250,10 @@ function txImpl(client: Queryable): AdsTx {
         other_currency: number;
       }>(
         `WITH active_reserves AS (
-           SELECT r.*
+           SELECT r.*, c.status AS campaign_status
            FROM ads.budget_ledger r
+           LEFT JOIN ads.campaigns c
+             ON c.workspace_id = r.workspace_id AND c.proba_campaign_id::text = r.campaign_id
            WHERE r.workspace_id = $1
              AND r.kind = 'reserve'
              AND NOT EXISTS (
@@ -262,10 +265,10 @@ function txImpl(client: Queryable): AdsTx {
          )
          SELECT
            COALESCE(SUM(CASE WHEN goal_id = $2 THEN amount_usd ELSE 0 END), 0) AS goal_lifetime,
-           COALESCE(SUM(CASE WHEN goal_id = $2 THEN daily_allocation_usd ELSE 0 END), 0) AS goal_daily,
-           COALESCE(SUM(daily_allocation_usd), 0) AS account_daily,
-           COUNT(DISTINCT CASE WHEN goal_id = $2 THEN campaign_id ELSE NULL END)::int AS goal_live_count,
-           COUNT(*) FILTER (WHERE currency <> $3)::int AS other_currency
+           COALESCE(SUM(CASE WHEN goal_id = $2 AND COALESCE(campaign_status, 'active') NOT IN ('paused', 'failed') THEN daily_allocation_usd ELSE 0 END), 0) AS goal_daily,
+           COALESCE(SUM(CASE WHEN COALESCE(campaign_status, 'active') NOT IN ('paused', 'failed') THEN daily_allocation_usd ELSE 0 END), 0) AS account_daily,
+           COUNT(DISTINCT CASE WHEN goal_id = $2 AND COALESCE(campaign_status, 'active') = 'active' THEN campaign_id ELSE NULL END)::int AS goal_live_count,
+           COUNT(*) FILTER (WHERE currency <> $3 AND COALESCE(campaign_status, 'active') NOT IN ('paused', 'failed'))::int AS other_currency
          FROM active_reserves`,
         [input.workspaceId, input.goalId, input.currency]
       );
@@ -370,22 +373,54 @@ function txImpl(client: Queryable): AdsTx {
       );
       return Number(res.rows[0]?.spend ?? 0);
     },
-    async getGoalActualSpend(workspaceId, goalId) {
-      const res = await client.query<{ spend: number }>(
-        `SELECT COALESCE(SUM(spend), 0) AS spend
+    async getGoalActualSpend(workspaceId, goalId, currency) {
+      if (currency) {
+        const res = await client.query<{ spend: number }>(
+          `SELECT COALESCE(SUM(spend), 0) AS spend
+           FROM ads.campaign_daily_spend
+           WHERE workspace_id = $1 AND goal_id = $2::uuid AND currency = $3`,
+          [workspaceId, goalId, currency]
+        );
+        return Number(res.rows[0]?.spend ?? 0);
+      }
+      const res = await client.query<{ currency: string; spend: number }>(
+        `SELECT currency, COALESCE(SUM(spend), 0) AS spend
          FROM ads.campaign_daily_spend
-         WHERE workspace_id = $1 AND goal_id = $2::uuid`,
+         WHERE workspace_id = $1 AND goal_id = $2::uuid
+         GROUP BY currency`,
         [workspaceId, goalId]
       );
+      if (res.rows.length > 1) {
+        throw new DomainRefusedError(
+          'currency_mismatch',
+          `Goal ${goalId} has daily spend in multiple currencies (${res.rows.map((r) => r.currency).join(', ')}); Ads never adds amounts across currencies.`
+        );
+      }
       return Number(res.rows[0]?.spend ?? 0);
     },
-    async getWorkspaceMonthSpend(workspaceId, monthStartDate) {
-      const res = await client.query<{ spend: number }>(
-        `SELECT COALESCE(SUM(spend), 0) AS spend
+    async getWorkspaceMonthSpend(workspaceId, monthStartDate, currency) {
+      if (currency) {
+        const res = await client.query<{ spend: number }>(
+          `SELECT COALESCE(SUM(spend), 0) AS spend
+           FROM ads.campaign_daily_spend
+           WHERE workspace_id = $1 AND spend_date >= $2::date AND currency = $3`,
+          [workspaceId, monthStartDate, currency]
+        );
+        return Number(res.rows[0]?.spend ?? 0);
+      }
+      const res = await client.query<{ currency: string; spend: number }>(
+        `SELECT currency, COALESCE(SUM(spend), 0) AS spend
          FROM ads.campaign_daily_spend
-         WHERE workspace_id = $1 AND spend_date >= $2::date`,
+         WHERE workspace_id = $1 AND spend_date >= $2::date
+         GROUP BY currency`,
         [workspaceId, monthStartDate]
       );
+      if (res.rows.length > 1) {
+        throw new DomainRefusedError(
+          'currency_mismatch',
+          `Workspace ${workspaceId} has monthly spend in multiple currencies (${res.rows.map((r) => r.currency).join(', ')}); Ads never adds amounts across currencies.`
+        );
+      }
       return Number(res.rows[0]?.spend ?? 0);
     },
   };
@@ -454,18 +489,40 @@ export class PostgresStore implements AdsStore {
     }
   }
 
-  async listGoalActualSpends(workspaceId: string, goalIds: string[]): Promise<Record<string, number>> {
+  async listGoalActualSpends(workspaceId: string, goalIds: string[], currency?: string): Promise<Record<string, number>> {
     const out: Record<string, number> = {};
     for (const id of goalIds) out[id] = 0;
     if (goalIds.length === 0) return out;
-    const res = await this.pool.query<{ goal_id: string; spend: number }>(
-      `SELECT goal_id::text AS goal_id, COALESCE(SUM(spend), 0) AS spend
+    if (currency) {
+      const res = await this.pool.query<{ goal_id: string; spend: number }>(
+        `SELECT goal_id::text AS goal_id, COALESCE(SUM(spend), 0) AS spend
+         FROM ads.campaign_daily_spend
+         WHERE workspace_id = $1 AND goal_id = ANY($2::uuid[]) AND currency = $3
+         GROUP BY goal_id`,
+        [workspaceId, goalIds, currency]
+      );
+      for (const row of res.rows) out[row.goal_id] = Number(row.spend ?? 0);
+      return out;
+    }
+    const res = await this.pool.query<{ goal_id: string; currency: string; spend: number }>(
+      `SELECT goal_id::text AS goal_id, currency, COALESCE(SUM(spend), 0) AS spend
        FROM ads.campaign_daily_spend
        WHERE workspace_id = $1 AND goal_id = ANY($2::uuid[])
-       GROUP BY goal_id`,
+       GROUP BY goal_id, currency`,
       [workspaceId, goalIds]
     );
-    for (const row of res.rows) out[row.goal_id] = Number(row.spend ?? 0);
+    const seenCurrency = new Map<string, string>();
+    for (const row of res.rows) {
+      const prev = seenCurrency.get(row.goal_id);
+      if (prev && prev !== row.currency) {
+        throw new DomainRefusedError(
+          'currency_mismatch',
+          `Goal ${row.goal_id} has daily spend in multiple currencies (${prev}, ${row.currency}); Ads never adds amounts across currencies.`
+        );
+      }
+      seenCurrency.set(row.goal_id, row.currency);
+      out[row.goal_id] = Number(row.spend ?? 0);
+    }
     return out;
   }
 

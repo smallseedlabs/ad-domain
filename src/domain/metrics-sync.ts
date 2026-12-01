@@ -215,6 +215,10 @@ async function syncCampaign(
         deps.clock.now().toISOString()
       );
     }
+    deps.logger?.warn(
+      { campaignId: campaign.probaCampaignId, platform: campaign.platform, code: result.code },
+      'metrics sync fetch failed'
+    );
     return { ...base, outcome: 'failed', code: result.code };
   } catch (err) {
     if (err instanceof AmbiguousOutcomeError) {
@@ -343,6 +347,10 @@ export async function runMetricsSyncOnce(deps: MetricsSyncDeps): Promise<Metrics
 
     // Layer 2: Cross-campaign, cross-platform Goal Lifetime Cap Enforcer.
     if (deps.store.listGoalActualSpends) {
+      const observedTodayByCampaign = new Map<string, number>();
+      for (const o of observations) {
+        observedTodayByCampaign.set(o.campaign.probaCampaignId, o.observedDailySpend);
+      }
       const activeByWsGoal = new Map<string, { workspaceId: string; goalId: string; campaigns: CampaignRecord[] }>();
       for (const c of campaigns) {
         if (c.status !== 'active' || !c.goalId) continue;
@@ -352,13 +360,31 @@ export async function runMetricsSyncOnce(deps: MetricsSyncDeps): Promise<Metrics
         activeByWsGoal.set(k, entry);
       }
       if (activeByWsGoal.size > 0) {
-        const wsGoals = new Map<string, string[]>();
+        const wsCurrencyGoals = new Map<string, { workspaceId: string; currency: string; goalIds: string[] }>();
         for (const entry of activeByWsGoal.values()) {
-          wsGoals.set(entry.workspaceId, [...(wsGoals.get(entry.workspaceId) ?? []), entry.goalId]);
+          const currencies = new Set(entry.campaigns.map((c) => c.currency));
+          if (currencies.size > 1) {
+            deps.logger?.warn(
+              { workspaceId: entry.workspaceId, goalId: entry.goalId, currencies: [...currencies] },
+              'goal cap watchdog skipped goal with mixed campaign currencies'
+            );
+            continue;
+          }
+          const currency = entry.campaigns[0]!.currency;
+          const groupKey = `${entry.workspaceId}:${currency}`;
+          const group = wsCurrencyGoals.get(groupKey) ?? { workspaceId: entry.workspaceId, currency, goalIds: [] };
+          group.goalIds.push(entry.goalId);
+          wsCurrencyGoals.set(groupKey, group);
         }
+
+        const now = deps.clock.now();
+        const startOfDayMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+        const pollHours = ACTIVE_SYNC_INTERVAL_MS / HOUR_MS;
+        const elapsedHoursToday = Math.max(pollHours, (now.getTime() - startOfDayMs) / HOUR_MS);
+
         const goalInputs = [];
-        for (const [workspaceId, goalIds] of wsGoals) {
-          const spends = await deps.store.listGoalActualSpends(workspaceId, goalIds);
+        for (const { workspaceId, currency, goalIds } of wsCurrencyGoals.values()) {
+          const spends = await deps.store.listGoalActualSpends(workspaceId, goalIds, currency);
           for (const goalId of goalIds) {
             const storedCaps = await deps.store
               .withTransaction((tx) => tx.getGoalBudgetCaps(workspaceId, goalId))
@@ -373,12 +399,23 @@ export async function runMetricsSyncOnce(deps: MetricsSyncDeps): Promise<Metrics
               storedCaps
             );
             const entry = activeByWsGoal.get(`${workspaceId}:${goalId}`)!;
+            const goalActualSpent = spends[goalId] ?? 0;
+            let projectedNextPollIncrement = 0;
+            for (const c of entry.campaigns) {
+              const todaySpend = observedTodayByCampaign.get(c.probaCampaignId);
+              if (typeof todaySpend === 'number' && todaySpend > 0) {
+                projectedNextPollIncrement += (todaySpend / elapsedHoursToday) * pollHours * 1.1;
+              } else {
+                projectedNextPollIncrement += (c.dailyBudget / 24) * pollHours * 1.1;
+              }
+            }
             goalInputs.push({
               workspaceId,
               goalId,
-              goalActualSpent: spends[goalId] ?? 0,
+              goalActualSpent,
               goalLifetimeCapUsd: caps.goalLifetimeCapUsd,
               activeCampaigns: entry.campaigns,
+              projectedSpendAtNextPoll: goalActualSpent + projectedNextPollIncrement,
             });
           }
         }

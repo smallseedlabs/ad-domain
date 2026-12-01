@@ -11,7 +11,7 @@ import { BrokerCredentialSource } from '../providers/reddit/credentials.js';
 import { ScriptedHttpTransport, type ScriptedStep } from '../providers/scripted-http.js';
 import { MemoryStore } from '../store/memory.js';
 import type { CampaignRecord, CampaignStatus } from '../store/port.js';
-import { testConfig, FIXTURE_USER_ID, FIXTURE_WORKSPACE } from '../testing/config.js';
+import { testConfig, FIXTURE_GOAL_ID, FIXTURE_USER_ID, FIXTURE_WORKSPACE } from '../testing/config.js';
 import {
   MetricsSyncScheduler,
   metricsSyncIdempotencyKey,
@@ -397,5 +397,168 @@ describe('metrics sync config', () => {
       spend: 4.5,
       conversions: null,
     });
+  });
+
+  it('logs { campaignId, platform, code } at warn level when syncCampaign fails', async () => {
+    const store = await storeWith(campaign(C1));
+    const provider = new StubMetricsProvider(() => ({
+      kind: 'refused',
+      code: 'provider_rate_limited',
+      message: 'slow down',
+    }));
+    const warns: Array<{ obj: unknown; msg: string }> = [];
+    const logger = {
+      info: () => {},
+      warn: (obj: unknown, msg?: string) => warns.push({ obj, msg: msg ?? '' }),
+      error: () => {},
+      debug: () => {},
+    } as never;
+
+    const report = await runMetricsSyncOnce({
+      config: syncConfig(),
+      store,
+      provider,
+      clock: new FixedClock(NOW),
+      logger,
+    });
+    expect(report.counts.failed).toBe(1);
+    expect(warns.some((w) => {
+      const o = w.obj as Record<string, unknown>;
+      return o.campaignId === C1 && o.platform === 'reddit' && o.code === 'provider_rate_limited';
+    })).toBe(true);
+  });
+
+  it('projects spend at next poll from todaySpend and triggers goal cap watchdog before cap breach', async () => {
+    const store = await storeWith(campaign(C1, { goalId: FIXTURE_GOAL_ID, dailyBudget: 50, currency: 'USD' }));
+    // Pre-populate prior day spend of 90 USD on the same goal
+    await store.upsertCampaignDailySpend([
+      {
+        workspaceId: FIXTURE_WORKSPACE,
+        goalId: FIXTURE_GOAL_ID,
+        probaCampaignId: C1,
+        platform: 'reddit',
+        spendDate: '2026-11-20',
+        spend: 90,
+        impressions: 1000,
+        clicks: 10,
+        conversions: 0,
+        currency: 'USD',
+      },
+    ]);
+    // At 12:00 UTC, todaySpend is 9.6 USD (0.8 USD/hr). 90 + 9.6 = 99.6 < 100 cap,
+    // but projectedSpendAtNextPoll >= 99.6 + (9.6/12)*(5/60)*1.1 = 99.67? Wait: if todaySpend is 9.9 (total 99.95)
+    // With 9.95 USD today: 90 + 9.95 = 99.95 < 100, rate = 9.95/12 = 0.829/hr -> next 5 min * 1.1 = 0.0758 -> 100.026 >= 100!
+    const provider = new StubMetricsProvider((q) => ({
+      kind: 'ok',
+      observations: [
+        {
+          version: 1 as const,
+          platform: 'reddit' as const,
+          accountId: q.providerAccountId,
+          campaignId: C1,
+          provider: 'reddit',
+          providerAccountId: q.providerAccountId,
+          providerCampaignId: q.providerCampaignId,
+          periodStart: '2026-11-21T00:00:00.000Z',
+          periodEnd: '2026-11-21T12:00:00.000Z',
+          granularity: q.granularity,
+          timezone: q.timezone,
+          currency: 'USD',
+          fetchedAt: NOW.toISOString(),
+          revision: 0,
+          metrics: { impressions: 500, clicks: 12, spend: 9.95, conversions: 0 },
+        },
+      ],
+      quarantined: [],
+      pages: 1,
+    }));
+
+    const paused: string[] = [];
+    const watchdogPort = {
+      pauseCampaign: async (input: { probaCampaignId: string }) => {
+        paused.push(input.probaCampaignId);
+        return { ok: true };
+      },
+    };
+
+    const report = await runMetricsSyncOnce({
+      config: loadConfig({
+        NODE_ENV: 'test',
+        AUDIT_PUBLISHER: 'log',
+        ADS_GOAL_LIFETIME_CAP: '100',
+        ADS_MAX_DAILY_BUDGET: '50',
+      }),
+      store,
+      provider,
+      clock: new FixedClock(NOW),
+      watchdogPort,
+    });
+    expect(report.counts.ingested).toBe(1);
+    expect(paused).toEqual([C1]);
+  });
+
+  it('keeps listGoalActualSpends currency-safe so GBP spend is not summed into a USD goal', async () => {
+    const store = await storeWith(campaign(C1, { goalId: FIXTURE_GOAL_ID, dailyBudget: 20, currency: 'USD' }));
+    await store.upsertCampaignDailySpend([
+      {
+        workspaceId: FIXTURE_WORKSPACE,
+        goalId: FIXTURE_GOAL_ID,
+        probaCampaignId: '33333333-3333-4333-8333-333333333333',
+        platform: 'meta',
+        spendDate: '2026-11-20',
+        spend: 500,
+        impressions: 1000,
+        clicks: 10,
+        conversions: 0,
+        currency: 'GBP',
+      },
+    ]);
+    const provider = new StubMetricsProvider((q) => ({
+      kind: 'ok',
+      observations: [
+        {
+          version: 1 as const,
+          platform: 'reddit' as const,
+          accountId: q.providerAccountId,
+          campaignId: C1,
+          provider: 'reddit',
+          providerAccountId: q.providerAccountId,
+          providerCampaignId: q.providerCampaignId,
+          periodStart: '2026-11-21T00:00:00.000Z',
+          periodEnd: '2026-11-21T12:00:00.000Z',
+          granularity: q.granularity,
+          timezone: q.timezone,
+          currency: 'USD',
+          fetchedAt: NOW.toISOString(),
+          revision: 0,
+          metrics: { impressions: 100, clicks: 2, spend: 5, conversions: 0 },
+        },
+      ],
+      quarantined: [],
+      pages: 1,
+    }));
+
+    const paused: string[] = [];
+    const watchdogPort = {
+      pauseCampaign: async (input: { probaCampaignId: string }) => {
+        paused.push(input.probaCampaignId);
+        return { ok: true };
+      },
+    };
+
+    await runMetricsSyncOnce({
+      config: loadConfig({
+        NODE_ENV: 'test',
+        AUDIT_PUBLISHER: 'log',
+        ADS_GOAL_LIFETIME_CAP: '100',
+        ADS_MAX_DAILY_BUDGET: '50',
+      }),
+      store,
+      provider,
+      clock: new FixedClock(NOW),
+      watchdogPort,
+    });
+    // 5 USD is well below 100 USD cap; 500 GBP must NOT be summed into it.
+    expect(paused).toEqual([]);
   });
 });
