@@ -1195,8 +1195,10 @@ describe('RedditAdsAdapter [injected-http]', () => {
         })
       );
       expect(result.kind).toBe('refused');
-      expect(result.message).toBe('invalid targeting parameter');
-      expect(result).not.toHaveProperty('learnedConstraints');
+      if (result.kind === 'refused') {
+        expect(result.message).toBe('invalid targeting parameter');
+        expect(result).not.toHaveProperty('learnedConstraints');
+      }
       const campaignCalls = http.calls.filter((c) => c.url.includes('/campaigns') && c.method === 'POST');
       expect(campaignCalls.length).toBe(1);
     });
