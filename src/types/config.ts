@@ -81,6 +81,8 @@ export interface RedditCommonConfig {
   userAgent: string;
   conversionPixelId?: string;
   reportMaxPages?: number;
+  /** Max retries when platform refuses with a parsed minimum constraint (default 2). */
+  createRetryMaxAttempts?: number;
 }
 
 export interface ConnectionBrokerConfig {

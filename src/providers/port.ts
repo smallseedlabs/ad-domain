@@ -32,9 +32,19 @@ export interface ProviderAttribution {
   connectedBy?: string;
 }
 
+/** Platform constraint learned from an error response. */
+export interface LearnedConstraint {
+  platform: AdPlatform;
+  field: string;
+  value: number;
+  currency?: string;
+  source: 'platform_error';
+  observedAt: string;
+}
+
 export type ProviderOutcome = (
-  | { kind: 'success'; mapping: ProviderMapping }
-  | { kind: 'refused'; code: string; message: string; details?: Record<string, unknown> }
+  | { kind: 'success'; mapping: ProviderMapping; learnedConstraints?: LearnedConstraint[] }
+  | { kind: 'refused'; code: string; message: string; details?: Record<string, unknown>; learnedConstraints?: LearnedConstraint[] }
   | { kind: 'ambiguous'; code: string; message: string }
   | { kind: 'unconfigured'; message: string }
 ) & { attribution?: ProviderAttribution };
