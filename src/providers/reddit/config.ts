@@ -14,6 +14,8 @@ export interface RedditAdsConfig {
   conversionPixelId?: string;
   /** Cap on Reddit report pagination.next_url follows. Unread pages fail closed (not zeros). */
   reportMaxPages?: number;
+  /** Max retries when platform refuses with a parsed minimum constraint (default 2). */
+  createRetryMaxAttempts?: number;
 }
 
 export const REDDIT_REPORT_DEFAULT_MAX_PAGES = 10;

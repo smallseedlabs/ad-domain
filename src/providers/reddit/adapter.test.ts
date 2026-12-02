@@ -865,13 +865,16 @@ describe('RedditAdsAdapter [injected-http]', () => {
     expect(JSON.parse(grpPatch!.body ?? '{}')).toEqual({ data: { goal_value: 75_000_000 } });
   });
 
-  it('parses budget minimum and currency on 400 provider_refused from POST /ad_groups', async () => {
+  it('parses budget minimum and currency on 400 provider_refused from POST /ad_groups and retries', async () => {
     const http = new ScriptedHttpTransport([
       { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID } } },
       { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
       { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
       { status: 400, body: { error: { message: 'goal_value must be at least $5' } } },
       { status: 200, body: { data: { id: 'cmp_1', configured_status: 'PAUSED' } } },
+      { status: 201, body: { data: { id: 'cmp_2', ad_account_id: ACCOUNT } } },
+      { status: 201, body: { data: { id: 'grp_2' } } },
+      { status: 201, body: { data: { id: 'ad_2' } } },
     ]);
     const adapter = new RedditAdsAdapter(redditConfig(), http);
     const result = await adapter.mutate(
@@ -892,12 +895,19 @@ describe('RedditAdsAdapter [injected-http]', () => {
         },
       })
     );
-    expect(result).toEqual({
-      kind: 'refused',
-      code: 'provider_refused',
-      message: 'goal_value must be at least $5',
-      details: { parsedMinimumDaily: 5, currency: 'USD' },
-    });
+    expect(result.kind).toBe('success');
+    if (result.kind === 'success') {
+      expect(result.learnedConstraints).toEqual([
+        {
+          platform: 'reddit',
+          field: 'dailyBudget',
+          value: 5,
+          currency: 'USD',
+          source: 'platform_error',
+          observedAt: expect.any(String),
+        },
+      ]);
+    }
   });
 
   it('parses budget minimum from micros and preserves refusal when unparseable', async () => {
@@ -946,6 +956,396 @@ describe('RedditAdsAdapter [injected-http]', () => {
       kind: 'refused',
       code: 'provider_refused',
       message: 'invalid targeting parameter',
+    });
+  });
+
+  describe('try-like-human budget constraint retry', () => {
+    it('retries with raised daily budget when platform refuses with parsed minimum', async () => {
+      const http = new ScriptedHttpTransport([
+        { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID, allow_comments: true } } },
+        { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+        { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'daily goal_value must be at least $10' } } },
+        { status: 200, body: { data: { id: 'cmp_1', configured_status: 'PAUSED' } } },
+        { status: 201, body: { data: { id: 'cmp_2', ad_account_id: ACCOUNT } } },
+        { status: 201, body: { data: { id: 'grp_2' } } },
+        { status: 201, body: { data: { id: 'ad_2' } } },
+      ]);
+      const adapter = new RedditAdsAdapter(redditConfig({ createRetryMaxAttempts: 2 }), http);
+      const result = await adapter.mutate(
+        createCommand({
+          args: {
+            verb: 'ads.create_campaign',
+            name: 'probe',
+            landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+            dailyBudget: 5,
+            lifetimeBudget: 100,
+            schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-20T00:00:00Z' },
+            currency: 'USD',
+            platform: 'reddit',
+            targeting: { geolocations: ['US'] },
+            providerAccountId: ACCOUNT,
+            providerPostId: FIXTURE_PROVIDER_POST_ID,
+            researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
+          },
+        })
+      );
+      expect(result.kind).toBe('success');
+      if (result.kind === 'success') {
+        expect(result.mapping.providerCampaignId).toBe('cmp_2');
+        expect(result.learnedConstraints).toEqual([
+          {
+            platform: 'reddit',
+            field: 'dailyBudget',
+            value: 10,
+            currency: 'USD',
+            source: 'platform_error',
+            observedAt: expect.any(String),
+          },
+        ]);
+      }
+      const adGroupCalls = http.calls.filter((c) => c.url.includes('/ad_groups') && c.method === 'POST');
+      expect(adGroupCalls.length).toBeGreaterThanOrEqual(1);
+      const adGroupBodies = adGroupCalls.map((c) => c.body ? JSON.parse(c.body) : null).filter((b) => b !== null);
+      const hasRaisedBudget = adGroupBodies.some((b) => b.data?.goal_value === 10_000_000 || b.data?.goal_value === 100_000_000);
+      expect(hasRaisedBudget).toBe(true);
+    });
+
+    it('shortens duration when minimum daily budget would exceed lifetime budget', async () => {
+      const http = new ScriptedHttpTransport([
+        { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID, allow_comments: true } } },
+        { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+        { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'goal_value must be at least $20' } } },
+        { status: 200, body: { data: { id: 'cmp_1', configured_status: 'PAUSED' } } },
+        { status: 201, body: { data: { id: 'cmp_2', ad_account_id: ACCOUNT } } },
+        { status: 201, body: { data: { id: 'grp_2' } } },
+        { status: 201, body: { data: { id: 'ad_2' } } },
+      ]);
+      const adapter = new RedditAdsAdapter(redditConfig({ createRetryMaxAttempts: 2 }), http);
+      const result = await adapter.mutate(
+        createCommand({
+          args: {
+            verb: 'ads.create_campaign',
+            name: 'probe',
+            landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+            dailyBudget: 10,
+            lifetimeBudget: 50,
+            schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
+            currency: 'USD',
+            platform: 'reddit',
+            targeting: { geolocations: ['US'] },
+            providerAccountId: ACCOUNT,
+            providerPostId: FIXTURE_PROVIDER_POST_ID,
+            researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
+          },
+        })
+      );
+      expect(result.kind).toBe('success');
+      if (result.kind === 'success') {
+        expect(result.learnedConstraints).toBeDefined();
+        expect(result.learnedConstraints![0]!.value).toBe(20);
+      }
+      const adGroupCalls = http.calls.filter((c) => c.url.includes('/ad_groups') && c.method === 'POST');
+      expect(adGroupCalls.length).toBeGreaterThanOrEqual(1);
+      const adGroupBodies = adGroupCalls.map((c) => c.body ? JSON.parse(c.body) : null).filter((b) => b !== null);
+      const successfulAdGroup = adGroupBodies.find((b) => b.data?.goal_value === 50_000_000);
+      expect(successfulAdGroup).toBeDefined();
+      const endTime = successfulAdGroup!.data.end_time;
+      expect(endTime).toBeDefined();
+      expect(typeof endTime).toBe('string');
+    });
+
+    it('refuses cleanly when minimum cannot fit within approved lifetime budget', async () => {
+      const http = new ScriptedHttpTransport([
+        { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID, allow_comments: true } } },
+        { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+        { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'goal_value must be at least $100' } } },
+      ]);
+      const adapter = new RedditAdsAdapter(redditConfig({ createRetryMaxAttempts: 2 }), http);
+      const result = await adapter.mutate(
+        createCommand({
+          args: {
+            verb: 'ads.create_campaign',
+            name: 'probe',
+            landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+            dailyBudget: 10,
+            lifetimeBudget: 50,
+            schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
+            currency: 'USD',
+            platform: 'reddit',
+            targeting: { geolocations: ['US'] },
+            providerAccountId: ACCOUNT,
+            providerPostId: FIXTURE_PROVIDER_POST_ID,
+            researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
+          },
+        })
+      );
+      expect(result.kind).toBe('refused');
+      if (result.kind === 'refused') {
+        expect(result.learnedConstraints).toEqual([
+          {
+            platform: 'reddit',
+            field: 'dailyBudget',
+            value: 100,
+            currency: 'USD',
+            source: 'platform_error',
+            observedAt: expect.any(String),
+          },
+        ]);
+        expect(result.message).toContain('goal_value must be at least $100');
+      }
+      const campaignCalls = http.calls.filter((c) => c.url.includes('/campaigns') && c.method === 'POST');
+      expect(campaignCalls.length).toBe(1);
+    });
+
+    it('respects createRetryMaxAttempts configuration', async () => {
+      const http = new ScriptedHttpTransport([
+        { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID, allow_comments: true } } },
+        { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+        { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'goal_value must be at least $5' } } },
+        { status: 201, body: { data: { id: 'cmp_2', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'goal_value must be at least $10' } } },
+        { status: 201, body: { data: { id: 'cmp_3', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'goal_value must be at least $15' } } },
+      ]);
+      const adapter = new RedditAdsAdapter(redditConfig({ createRetryMaxAttempts: 3 }), http);
+      const result = await adapter.mutate(
+        createCommand({
+          args: {
+            verb: 'ads.create_campaign',
+            name: 'probe',
+            landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+            dailyBudget: 2,
+            lifetimeBudget: 100,
+            schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-20T00:00:00Z' },
+            currency: 'USD',
+            platform: 'reddit',
+            targeting: { geolocations: ['US'] },
+            providerAccountId: ACCOUNT,
+            providerPostId: FIXTURE_PROVIDER_POST_ID,
+            researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
+          },
+        })
+      );
+      expect(result.kind).toBe('refused');
+      const campaignCalls = http.calls.filter((c) => c.url.includes('/campaigns') && c.method === 'POST');
+      expect(campaignCalls.length).toBe(3);
+    });
+
+    it('defaults to 2 max attempts when createRetryMaxAttempts is not configured', async () => {
+      const http = new ScriptedHttpTransport([
+        { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID, allow_comments: true } } },
+        { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+        { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'goal_value must be at least $5' } } },
+        { status: 201, body: { data: { id: 'cmp_2', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'goal_value must be at least $10' } } },
+      ]);
+      const adapter = new RedditAdsAdapter(redditConfig(), http);
+      const result = await adapter.mutate(
+        createCommand({
+          args: {
+            verb: 'ads.create_campaign',
+            name: 'probe',
+            landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+            dailyBudget: 2,
+            lifetimeBudget: 100,
+            schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-20T00:00:00Z' },
+            currency: 'USD',
+            platform: 'reddit',
+            targeting: { geolocations: ['US'] },
+            providerAccountId: ACCOUNT,
+            providerPostId: FIXTURE_PROVIDER_POST_ID,
+            researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
+          },
+        })
+      );
+      expect(result.kind).toBe('refused');
+      const campaignCalls = http.calls.filter((c) => c.url.includes('/campaigns') && c.method === 'POST');
+      expect(campaignCalls.length).toBe(2);
+    });
+
+    it('does not retry when error does not contain parsed minimum', async () => {
+      const http = new ScriptedHttpTransport([
+        { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID, allow_comments: true } } },
+        { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+        { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'invalid targeting parameter' } } },
+      ]);
+      const adapter = new RedditAdsAdapter(redditConfig({ createRetryMaxAttempts: 2 }), http);
+      const result = await adapter.mutate(
+        createCommand({
+          args: {
+            verb: 'ads.create_campaign',
+            name: 'probe',
+            landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+            dailyBudget: 10,
+            lifetimeBudget: 100,
+            schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-20T00:00:00Z' },
+            currency: 'USD',
+            platform: 'reddit',
+            targeting: { geolocations: ['US'] },
+            providerAccountId: ACCOUNT,
+            providerPostId: FIXTURE_PROVIDER_POST_ID,
+            researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
+          },
+        })
+      );
+      expect(result.kind).toBe('refused');
+      expect(result.message).toBe('invalid targeting parameter');
+      expect(result).not.toHaveProperty('learnedConstraints');
+      const campaignCalls = http.calls.filter((c) => c.url.includes('/campaigns') && c.method === 'POST');
+      expect(campaignCalls.length).toBe(1);
+    });
+
+    it('never activates campaigns during create attempts', async () => {
+      const http = new ScriptedHttpTransport([
+        { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID, allow_comments: true } } },
+        { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+        { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'goal_value must be at least $10' } } },
+        { status: 201, body: { data: { id: 'cmp_2', ad_account_id: ACCOUNT } } },
+        { status: 201, body: { data: { id: 'grp_2' } } },
+        { status: 201, body: { data: { id: 'ad_2' } } },
+      ]);
+      const adapter = new RedditAdsAdapter(redditConfig({ createRetryMaxAttempts: 2 }), http);
+      await adapter.mutate(
+        createCommand({
+          args: {
+            verb: 'ads.create_campaign',
+            name: 'probe',
+            landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+            dailyBudget: 5,
+            lifetimeBudget: 100,
+            schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-20T00:00:00Z' },
+            currency: 'USD',
+            platform: 'reddit',
+            targeting: { geolocations: ['US'] },
+            providerAccountId: ACCOUNT,
+            providerPostId: FIXTURE_PROVIDER_POST_ID,
+            researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
+          },
+        })
+      );
+      const allCalls = http.calls;
+      allCalls.forEach((call) => {
+        if (call.body) {
+          const body = JSON.parse(call.body);
+          if (body.configured_status) {
+            expect(body.configured_status).toBe('PAUSED');
+          }
+        }
+      });
+    });
+
+    it('never exceeds approved lifetime budget during retries', async () => {
+      const http = new ScriptedHttpTransport([
+        { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID, allow_comments: true } } },
+        { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+        { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'goal_value must be at least $20' } } },
+        { status: 200, body: { data: { id: 'cmp_1', configured_status: 'PAUSED' } } },
+        { status: 201, body: { data: { id: 'cmp_2', ad_account_id: ACCOUNT } } },
+        { status: 201, body: { data: { id: 'grp_2' } } },
+        { status: 201, body: { data: { id: 'ad_2' } } },
+      ]);
+      const adapter = new RedditAdsAdapter(redditConfig({ createRetryMaxAttempts: 2 }), http);
+      await adapter.mutate(
+        createCommand({
+          args: {
+            verb: 'ads.create_campaign',
+            name: 'probe',
+            landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+            dailyBudget: 10,
+            lifetimeBudget: 50,
+            schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
+            currency: 'USD',
+            platform: 'reddit',
+            targeting: { geolocations: ['US'] },
+            providerAccountId: ACCOUNT,
+            providerPostId: FIXTURE_PROVIDER_POST_ID,
+            researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
+          },
+        })
+      );
+      const campaignCalls = http.calls.filter((c) => c.url.includes('/campaigns') && c.method === 'POST');
+      expect(campaignCalls.length).toBeGreaterThan(0);
+      campaignCalls.forEach((call) => {
+        const body = JSON.parse(call.body!);
+        expect(body.data?.spend_cap).toBeDefined();
+        expect(body.data.spend_cap).toBeLessThanOrEqual(50_000_000);
+      });
+    });
+
+    it('returns learned constraint in both success and failure cases', async () => {
+      const httpSuccess = new ScriptedHttpTransport([
+        { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID, allow_comments: true } } },
+        { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+        { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'goal_value must be at least $10' } } },
+        { status: 200, body: { data: { id: 'cmp_1', configured_status: 'PAUSED' } } },
+        { status: 201, body: { data: { id: 'cmp_2', ad_account_id: ACCOUNT } } },
+        { status: 201, body: { data: { id: 'grp_2' } } },
+        { status: 201, body: { data: { id: 'ad_2' } } },
+      ]);
+      const adapterSuccess = new RedditAdsAdapter(redditConfig({ createRetryMaxAttempts: 2 }), httpSuccess);
+      const successResult = await adapterSuccess.mutate(
+        createCommand({
+          args: {
+            verb: 'ads.create_campaign',
+            name: 'probe',
+            landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+            dailyBudget: 5,
+            lifetimeBudget: 100,
+            schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-20T00:00:00Z' },
+            currency: 'USD',
+            platform: 'reddit',
+            targeting: { geolocations: ['US'] },
+            providerAccountId: ACCOUNT,
+            providerPostId: FIXTURE_PROVIDER_POST_ID,
+            researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
+          },
+        })
+      );
+      expect(successResult.kind).toBe('success');
+      if (successResult.kind === 'success') {
+        expect(successResult.learnedConstraints).toBeDefined();
+        expect(successResult.learnedConstraints![0]!.value).toBe(10);
+      }
+
+      const httpFailure = new ScriptedHttpTransport([
+        { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID, allow_comments: true } } },
+        { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+        { status: 201, body: { data: { id: 'cmp_1', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: 'goal_value must be at least $200' } } },
+      ]);
+      const adapterFailure = new RedditAdsAdapter(redditConfig({ createRetryMaxAttempts: 2 }), httpFailure);
+      const failureResult = await adapterFailure.mutate(
+        createCommand({
+          args: {
+            verb: 'ads.create_campaign',
+            name: 'probe',
+            landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+            dailyBudget: 10,
+            lifetimeBudget: 50,
+            schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
+            currency: 'USD',
+            platform: 'reddit',
+            targeting: { geolocations: ['US'] },
+            providerAccountId: ACCOUNT,
+            providerPostId: FIXTURE_PROVIDER_POST_ID,
+            researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
+          },
+        })
+      );
+      expect(failureResult.kind).toBe('refused');
+      if (failureResult.kind === 'refused') {
+        expect(failureResult.learnedConstraints).toBeDefined();
+        expect(failureResult.learnedConstraints![0]!.value).toBe(200);
+      }
     });
   });
 });

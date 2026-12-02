@@ -2,7 +2,7 @@ import type { AdPlatform } from '../../types/http.js';
 import type { AdsBillingClaim } from '../../types/preflight.js';
 import type { HttpTransport } from '../http.js';
 import type { MetricsFetchOutcome, MetricsFetchQuery } from '../metrics.js';
-import type { ProviderAdapter, ProviderCommand, ProviderOutcome } from '../port.js';
+import type { ProviderAdapter, ProviderCommand, ProviderOutcome, LearnedConstraint } from '../port.js';
 import { RedditAdsClient, type RedditHttpKind } from './client.js';
 import { toRedditScheduleFields, toRedditTargeting } from '../../domain/targeting.js';
 import {
@@ -337,7 +337,97 @@ export class RedditAdsAdapter implements ProviderAdapter {
     };
   }
 
+  /** Audit entry for each create attempt. */
+  private auditAttempt?: {
+    attempts: Array<{
+      attemptNumber: number;
+      requestParams: { dailyBudget?: number; lifetimeBudget?: number; endTime?: string };
+      platformError?: { code: string; message: string };
+      adjustment?: { reason: string; newDailyBudget?: number; newLifetimeBudget?: number; newEndTime?: string };
+    }>;
+  };
+
+  /**
+   * Try to fit the campaign within the platform's minimum constraint by adjusting
+   * dailyBudget or duration, without exceeding the approved lifetime total or end date.
+   */
+  private adjustForMinimum(
+    parsedMinimum: number,
+    originalDaily: number,
+    originalLifetime: number,
+    originalEndTime: string,
+    originalStartTime: string | undefined,
+    currency: string | undefined
+  ): {
+    adjusted: boolean;
+    dailyBudget: number;
+    lifetimeBudget: number;
+    endTime: string;
+    reason: string;
+  } {
+    if (parsedMinimum <= originalDaily) {
+      return {
+        adjusted: false,
+        dailyBudget: originalDaily,
+        lifetimeBudget: originalLifetime,
+        endTime: originalEndTime,
+        reason: 'parsed minimum does not exceed current daily budget',
+      };
+    }
+
+    const endMs = Date.parse(originalEndTime);
+    if (!Number.isFinite(endMs)) {
+      return {
+        adjusted: false,
+        dailyBudget: originalDaily,
+        lifetimeBudget: originalLifetime,
+        endTime: originalEndTime,
+        reason: 'invalid end date',
+      };
+    }
+
+    const startMs = originalStartTime ? Date.parse(originalStartTime) : endMs - Math.ceil(originalLifetime / originalDaily) * 24 * 60 * 60 * 1000;
+    const originalDurationMs = endMs - startMs;
+    const originalDurationDays = Math.max(1, Math.ceil(originalDurationMs / (24 * 60 * 60 * 1000)));
+    const minimumLifetime = parsedMinimum * originalDurationDays;
+
+    if (minimumLifetime > originalLifetime) {
+      const affordableDays = Math.floor(originalLifetime / parsedMinimum);
+      if (affordableDays < 1) {
+        return {
+          adjusted: false,
+          dailyBudget: originalDaily,
+          lifetimeBudget: originalLifetime,
+          endTime: originalEndTime,
+          reason: `minimum ${parsedMinimum} ${currency ?? ''} daily × 1 day exceeds approved lifetime ${originalLifetime}`,
+        };
+      }
+
+      const startMs = endMs - originalDurationDays * 24 * 60 * 60 * 1000;
+      const newEndMs = startMs + affordableDays * 24 * 60 * 60 * 1000;
+      const newEndTime = new Date(newEndMs).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      return {
+        adjusted: true,
+        dailyBudget: parsedMinimum,
+        lifetimeBudget: originalLifetime,
+        endTime: newEndTime,
+        reason: `raised daily to ${parsedMinimum}, shortened duration to ${affordableDays} days to fit within lifetime ${originalLifetime}`,
+      };
+    }
+
+    return {
+      adjusted: true,
+      dailyBudget: parsedMinimum,
+      lifetimeBudget: originalLifetime,
+      endTime: originalEndTime,
+      reason: `raised daily budget to platform minimum ${parsedMinimum} ${currency ?? ''}, lifetime ${originalLifetime} unchanged`,
+    };
+  }
+
   private async create(command: ProviderCommand): Promise<ProviderOutcome> {
+    const maxAttempts = this.reddit.createRetryMaxAttempts ?? 2;
+    this.auditAttempt = { attempts: [] };
+
     const pixelId = redditConversionPixelId(this.reddit.conversionPixelId);
     const prerequisite = redditCreatePrerequisiteError(this.reddit);
     const landingPageUrl = command.landingPageUrl ?? command.args.landingPageUrl;
@@ -446,6 +536,126 @@ export class RedditAdsAdapter implements ProviderAdapter {
       };
     }
 
+    const originalDaily = command.args.dailyBudget!;
+    const originalLifetime = command.args.lifetimeBudget;
+    const originalEndTime = command.args.schedule!.endTime!;
+
+    let currentDaily = originalDaily;
+    let currentLifetime = originalLifetime;
+    let currentEndTime: string = originalEndTime;
+    let learnedConstraint: LearnedConstraint | undefined;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      this.auditAttempt!.attempts.push({
+        attemptNumber: attempt,
+        requestParams: {
+          dailyBudget: currentDaily,
+          lifetimeBudget: currentLifetime,
+          endTime: currentEndTime,
+        },
+      });
+
+      const outcome = await this.createAttempt(
+        command,
+        currentDaily,
+        currentLifetime,
+        currentEndTime,
+        pixelId,
+        landingPageUrl,
+        launchStatus,
+        extArgs,
+        servable,
+        createdPostId,
+        post
+      );
+
+      if (outcome.kind === 'success') {
+        if (learnedConstraint) {
+          return { ...outcome, learnedConstraints: [learnedConstraint] };
+        }
+        return outcome;
+      }
+
+      if (outcome.kind === 'ambiguous' || outcome.kind === 'unconfigured') {
+        return outcome;
+      }
+
+      const lastAttempt = this.auditAttempt!.attempts[this.auditAttempt!.attempts.length - 1]!;
+      lastAttempt.platformError = { code: outcome.code, message: outcome.message };
+
+      const parsedMinimum = outcome.details?.parsedMinimumDaily as number | undefined;
+      const currency = outcome.details?.currency as string | undefined;
+
+      if (!parsedMinimum || typeof parsedMinimum !== 'number' || parsedMinimum <= 0) {
+        if (learnedConstraint) {
+          return { ...outcome, learnedConstraints: [learnedConstraint] };
+        }
+        return outcome;
+      }
+
+      if (!learnedConstraint) {
+        learnedConstraint = {
+          platform: 'reddit',
+          field: 'dailyBudget',
+          value: parsedMinimum,
+          currency,
+          source: 'platform_error',
+          observedAt: new Date().toISOString(),
+        };
+      }
+
+      if (attempt >= maxAttempts) {
+        return { ...outcome, learnedConstraints: [learnedConstraint] };
+      }
+
+      const adjustment = this.adjustForMinimum(
+        parsedMinimum,
+        currentDaily,
+        currentLifetime,
+        currentEndTime,
+        command.args.schedule?.startTime,
+        currency
+      );
+
+      if (!adjustment.adjusted) {
+        lastAttempt.adjustment = { reason: adjustment.reason };
+        return { ...outcome, learnedConstraints: [learnedConstraint] };
+      }
+
+      currentDaily = adjustment.dailyBudget;
+      currentLifetime = adjustment.lifetimeBudget;
+      currentEndTime = adjustment.endTime;
+
+      lastAttempt.adjustment = {
+        reason: adjustment.reason,
+        newDailyBudget: currentDaily,
+        newLifetimeBudget: currentLifetime,
+        ...(currentEndTime ? { newEndTime: currentEndTime } : {}),
+      };
+    }
+
+    return {
+      kind: 'refused',
+      code: 'provider_refused',
+      message: 'max retry attempts reached',
+      learnedConstraints: learnedConstraint ? [learnedConstraint] : undefined,
+    };
+  }
+
+  private async createAttempt(
+    command: ProviderCommand,
+    dailyBudget: number,
+    lifetimeBudget: number,
+    endTime: string,
+    pixelId: string,
+    landingPageUrl: string,
+    launchStatus: 'PAUSED',
+    extArgs: typeof command.args & { conversionSignalVerified?: boolean },
+    servable: Record<string, unknown>,
+    createdPostId: string,
+    post: { kind: string; data?: Record<string, unknown> }
+  ): Promise<ProviderOutcome> {
+
     const created = await this.client.createCampaign(this.reddit.adAccountId, {
       name: command.args.name,
       configured_status: launchStatus,
@@ -454,7 +664,7 @@ export class RedditAdsAdapter implements ProviderAdapter {
         conversionSignalVerified: extArgs.conversionSignalVerified,
       }),
       funding_instrument_id: servable.id,
-      spend_cap: toMicros(command.args.lifetimeBudget),
+      spend_cap: toMicros(lifetimeBudget),
     });
     if (created.kind !== 'ok') {
       return httpKindToOutcome(created.kind, created.message) ?? { kind: 'refused', code: 'provider_refused', message: created.message };
@@ -473,11 +683,11 @@ export class RedditAdsAdapter implements ProviderAdapter {
     }
 
     let adGroupId: string | undefined;
-    if (typeof command.args.dailyBudget === 'number') {
+    if (typeof dailyBudget === 'number') {
       const targeting = toRedditTargeting(command.args.targeting)!;
-      const scheduleFields = toRedditScheduleFields(command.args.schedule);
+      const adjustedSchedule = command.args.schedule ? { ...command.args.schedule, endTime } : undefined;
+      const scheduleFields = toRedditScheduleFields(adjustedSchedule);
       const startTime = scheduleFields.start_time ?? new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
-      const lifetimeBudget = command.args.lifetimeBudget;
       const hasLifetimeBudget = typeof lifetimeBudget === 'number';
       const group = await this.client.createAdGroup(this.reddit.adAccountId, {
         type: 'MANUAL',
@@ -485,7 +695,7 @@ export class RedditAdsAdapter implements ProviderAdapter {
         campaign_id: campaignId,
         configured_status: launchStatus,
         goal_type: hasLifetimeBudget ? 'LIFETIME_SPEND' : 'DAILY_SPEND',
-        goal_value: toMicros(hasLifetimeBudget ? lifetimeBudget : command.args.dailyBudget),
+        goal_value: toMicros(hasLifetimeBudget ? lifetimeBudget : dailyBudget),
         bid_type: 'CPC',
         bid_strategy: 'BIDLESS',
         bid_value: null,
