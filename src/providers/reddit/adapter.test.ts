@@ -391,14 +391,33 @@ describe('RedditAdsAdapter [injected-http]', () => {
     expect(http.calls.some((call) => call.method === 'POST' && call.url.includes('/campaigns'))).toBe(false);
   });
 
-  it('refuses create before any remote mutation when conversion_pixel_id is missing', async () => {
-    const http = new ScriptedHttpTransport([{ status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } }]);
+  it('refuses create before any remote mutation when conversion_pixel_id is missing and account has no pixels', async () => {
+    const http = new ScriptedHttpTransport([{ status: 200, body: { data: [] } }]);
     const adapter = new RedditAdsAdapter(redditConfig({ conversionPixelId: undefined }), http);
     const result = await adapter.mutate(createCommand());
     expect(result.kind).toBe('refused');
     if (result.kind === 'refused') expect(result.code).toBe('provider_prerequisites_missing');
     expect(mutationCalls(http)).toHaveLength(0);
-    expect(http.calls).toHaveLength(0);
+    expect(http.calls).toHaveLength(1);
+    expect(http.calls[0]!.method).toBe('GET');
+    expect(http.calls[0]!.url).toContain('/pixels');
+  });
+
+  it('auto-discovers conversion_pixel_id from the logged-in Reddit ad account when env is unset', async () => {
+    const http = new ScriptedHttpTransport([
+      { status: 200, body: { data: [{ id: 't2_autopixel', name: 'Main Pixel' }] } },
+      { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID } } },
+      { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+      { status: 201, body: { data: { id: 'cmp_1' } } },
+      { status: 201, body: { data: { id: 'grp_1' } } },
+      { status: 201, body: { data: { id: 'ad_1', click_url: FIXTURE_LANDING_PAGE_URL } } },
+    ]);
+    const adapter = new RedditAdsAdapter(redditConfig({ conversionPixelId: undefined }), http);
+    const result = await adapter.mutate(createCommand());
+    expect(result.kind).toBe('success');
+    const adGroupCall = http.calls.find((c) => c.method === 'POST' && c.url.includes('/ad_groups'));
+    expect(adGroupCall).toBeDefined();
+    expect((JSON.parse(adGroupCall!.body ?? '{}') as { data: { conversion_pixel_id?: string } }).data.conversion_pixel_id).toBe('t2_autopixel');
   });
 
   it('refuses create before any remote mutation when conversion_pixel_id is invalid', async () => {

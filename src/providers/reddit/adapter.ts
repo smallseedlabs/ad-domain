@@ -428,14 +428,46 @@ export class RedditAdsAdapter implements ProviderAdapter {
     const maxAttempts = this.reddit.createRetryMaxAttempts ?? 2;
     this.auditAttempt = { attempts: [] };
 
-    const pixelId = redditConversionPixelId(this.reddit.conversionPixelId);
-    const prerequisite = redditCreatePrerequisiteError(this.reddit);
-    const landingPageUrl = command.landingPageUrl ?? command.args.landingPageUrl;
-    if (prerequisite || !pixelId) {
+    const rawConfiguredPixel = (this.reddit.conversionPixelId ?? '').trim();
+    if (rawConfiguredPixel && !redditConversionPixelId(rawConfiguredPixel)) {
       return {
         kind: 'refused',
         code: 'provider_prerequisites_missing',
-        message: prerequisite ?? 'REDDIT_CONVERSION_PIXEL_ID is required before creating a Reddit campaign or ad group. No remote create was sent.',
+        message: 'REDDIT_CONVERSION_PIXEL_ID is set but is not a valid Reddit pixel id. No remote create was sent.',
+      };
+    }
+    let pixelId = redditConversionPixelId(this.reddit.conversionPixelId);
+    const landingPageUrl = command.landingPageUrl ?? command.args.landingPageUrl;
+    if (!pixelId) {
+      const pixelsRes = await this.client.listPixels(this.reddit.adAccountId).catch(() => null);
+      if (pixelsRes?.kind === 'ok') {
+        const body = pixelsRes.data as { data?: unknown } | unknown[] | null;
+        const rows = Array.isArray(body)
+          ? body
+          : body && typeof body === 'object' && Array.isArray((body as { data?: unknown }).data)
+            ? ((body as { data: unknown[] }).data)
+            : [];
+        for (const row of rows) {
+          if (!row || typeof row !== 'object') continue;
+          const r = row as Record<string, unknown>;
+          const candidate = redditConversionPixelId(
+            typeof r.id === 'string' ? r.id : typeof r.pixel_id === 'string' ? r.pixel_id : undefined
+          );
+          if (candidate) {
+            pixelId = candidate;
+            break;
+          }
+        }
+      }
+    }
+    if (!pixelId) {
+      const prerequisite = redditCreatePrerequisiteError(this.reddit);
+      return {
+        kind: 'refused',
+        code: 'provider_prerequisites_missing',
+        message:
+          prerequisite ??
+          'No Reddit conversion pixel found on this ad account and REDDIT_CONVERSION_PIXEL_ID is not set. Create a pixel in Reddit Ads Manager or set REDDIT_CONVERSION_PIXEL_ID.',
       };
     }
     if (!landingPageUrl) {

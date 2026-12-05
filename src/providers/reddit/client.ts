@@ -154,6 +154,10 @@ export class RedditAdsClient {
     );
   }
 
+  listPixels(adAccountId: string) {
+    return this.send<unknown>('GET', `/ad_accounts/${encodeURIComponent(adAccountId)}/pixels`);
+  }
+
   getCampaign(campaignId: string) {
     return this.send<Record<string, unknown>>('GET', `/campaigns/${encodeURIComponent(campaignId)}`);
   }
