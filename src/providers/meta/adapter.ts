@@ -60,7 +60,11 @@ export class MetaAdsAdapter implements ProviderAdapter {
         message: 'targeting.geolocations with ISO-2 country codes is required for Meta; no default geo targeting is applied.',
       };
     }
-    const out: Record<string, unknown> = { geo_locations: { countries } };
+    const out: Record<string, unknown> = {
+      geo_locations: { countries },
+      // Meta Graph API v22+/v26 requires an explicit Advantage+ audience flag on ad set targeting.
+      targeting_automation: { advantage_audience: 0 },
+    };
     if (t.ageMin !== undefined) out.age_min = t.ageMin;
     if (t.ageMax !== undefined) out.age_max = t.ageMax;
     if (t.gender) out.genders = [t.gender === 'MALE' ? 1 : 2];
