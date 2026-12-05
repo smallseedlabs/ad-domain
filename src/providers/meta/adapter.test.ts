@@ -262,7 +262,7 @@ describe('MetaAdsAdapter', () => {
     expect(adSetBody.status).toBe('PAUSED');
     expect(adSetBody.lifetime_budget).toBe(15000);
     expect(adSetBody.end_time).toBe('2026-12-01T00:00:00Z');
-    expect(adSetBody.targeting).toEqual({ geo_locations: { countries: ['GB'] } });
+    expect(adSetBody.targeting).toEqual({ geo_locations: { countries: ['GB'] }, targeting_automation: { advantage_audience: 0 } });
     expect(JSON.parse(http.calls[5]!.body ?? '{}').status).toBe('PAUSED');
   });
 
@@ -308,6 +308,7 @@ describe('MetaAdsAdapter', () => {
     const adSetReq = JSON.parse(http.calls[5]!.body ?? '{}');
     expect(adSetReq.targeting).toEqual({
       geo_locations: { countries: ['GB'] },
+      targeting_automation: { advantage_audience: 0 },
       age_min: 24,
       age_max: 55,
       flexible_spec: [{ interests: [{ id: '6003139266461', name: 'SaaS' }] }],

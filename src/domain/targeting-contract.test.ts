@@ -86,6 +86,7 @@ describe('targeting contract: approved targeting is applied exactly or refused',
     const adSet = JSON.parse(ok.calls.find((c) => c.url.includes('/adsets'))!.body ?? '{}');
     expect(adSet.targeting).toEqual({
       geo_locations: { countries: ['GB'] },
+      targeting_automation: { advantage_audience: 0 },
       age_min: 18,
       age_max: 44,
       flexible_spec: [{ interests: [{ id: '600', name: 'Travel' }] }],
