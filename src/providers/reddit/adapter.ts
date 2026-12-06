@@ -688,6 +688,9 @@ export class RedditAdsAdapter implements ProviderAdapter {
     post: { kind: string; data?: Record<string, unknown> }
   ): Promise<ProviderOutcome> {
 
+const REDDIT_CAMPAIGN_SPEND_CAP_MIN_MICROS = 100_000_000;
+
+    const spendCapMicros = toMicros(lifetimeBudget);
     const created = await this.client.createCampaign(this.reddit.adAccountId, {
       name: command.args.name,
       configured_status: launchStatus,
@@ -696,7 +699,7 @@ export class RedditAdsAdapter implements ProviderAdapter {
         conversionSignalVerified: extArgs.conversionSignalVerified,
       }),
       funding_instrument_id: servable.id,
-      spend_cap: toMicros(lifetimeBudget),
+      ...(spendCapMicros >= REDDIT_CAMPAIGN_SPEND_CAP_MIN_MICROS ? { spend_cap: spendCapMicros } : {}),
     });
     if (created.kind !== 'ok') {
       return httpKindToOutcome(created.kind, created.message) ?? { kind: 'refused', code: 'provider_refused', message: created.message };
@@ -1094,7 +1097,10 @@ export class RedditAdsAdapter implements ProviderAdapter {
           message: 'campaign has no Reddit ad group mapping; lifetime budget cannot be applied',
         };
       }
-      patch.spend_cap = toMicros(targetLifetimeBudget);
+      const targetCapMicros = toMicros(targetLifetimeBudget);
+      if (targetCapMicros >= 100_000_000) {
+        patch.spend_cap = targetCapMicros;
+      }
     }
     if (Object.keys(patch).length > 0) {
       const campaignPatch = await this.client.updateCampaign(owned.id, patch);
