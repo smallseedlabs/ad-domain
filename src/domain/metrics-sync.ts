@@ -93,6 +93,38 @@ function errorName(err: unknown): string {
   return err instanceof Error ? err.name : 'Error';
 }
 
+async function reconcileRemotePause(
+  deps: MetricsSyncDeps,
+  campaign: CampaignRecord,
+  remoteStatus: 'ACTIVE' | 'PAUSED' | 'DELETED' | null | undefined,
+  traceId: string
+): Promise<'DELETED' | 'PAUSED' | null> {
+  if (remoteStatus !== 'DELETED' && !(campaign.status === 'active' && remoteStatus === 'PAUSED')) return null;
+  const reason = remoteStatus === 'DELETED' ? 'external_platform_deleted' : 'external_platform_paused';
+  await deps.store.withTransaction(async (tx) => {
+    await tx.updateCampaignCas(
+      campaign.workspaceId,
+      campaign.probaCampaignId,
+      campaign.version,
+      { status: 'paused', reconcile: { reason, at: deps.clock.isoNow() } }
+    );
+    await tx.enqueueAudit(
+      adsAuditEvent({
+        action: 'campaign.paused',
+        outcome: 'success',
+        traceId,
+        workspaceId: campaign.workspaceId,
+        userId: campaign.userId,
+        ...(campaign.goalId ? { goalId: campaign.goalId } : {}),
+        campaignId: campaign.probaCampaignId,
+        clock: deps.clock,
+        details: { reason, providerCampaignId: campaign.providerCampaignId, platform: campaign.platform },
+      })
+    );
+  });
+  return remoteStatus;
+}
+
 async function syncCampaign(
   deps: MetricsSyncDeps,
   campaign: CampaignRecord,
@@ -105,32 +137,9 @@ async function syncCampaign(
       const remoteStatus = await deps.provider
         .getCampaignStatus(campaign.workspaceId, campaign.providerCampaignId, campaign.platform)
         .catch(() => null);
-      if (remoteStatus === 'DELETED' || (campaign.status === 'active' && remoteStatus === 'PAUSED')) {
-        const reason = remoteStatus === 'DELETED' ? 'external_platform_deleted' : 'external_platform_paused';
-        await deps.store.withTransaction(async (tx) => {
-          await tx.updateCampaignCas(
-            campaign.workspaceId,
-            campaign.probaCampaignId,
-            campaign.version,
-            { status: 'paused', reconcile: { reason, at: deps.clock.isoNow() } }
-          );
-          await tx.enqueueAudit(
-            adsAuditEvent({
-              action: 'campaign.paused',
-              outcome: 'success',
-              traceId,
-              workspaceId: campaign.workspaceId,
-              userId: campaign.userId,
-              ...(campaign.goalId ? { goalId: campaign.goalId } : {}),
-              campaignId: campaign.probaCampaignId,
-              clock: deps.clock,
-              details: { reason, providerCampaignId: campaign.providerCampaignId, platform: campaign.platform },
-            })
-          );
-        });
-        if (remoteStatus === 'DELETED') {
-          return { ...base, outcome: 'ingested', observedDailySpend: 0 };
-        }
+      const reconciled = await reconcileRemotePause(deps, campaign, remoteStatus, traceId);
+      if (reconciled === 'DELETED') {
+        return { ...base, outcome: 'ingested', observedDailySpend: 0 };
       }
     }
     const result = await executeMetricsFetch(
@@ -151,6 +160,8 @@ async function syncCampaign(
       metricsSyncIdempotencyKey(campaign.probaCampaignId, window.periodStart, window.periodEnd)
     );
     if (result.ok) {
+      const remoteStatus = (result.data as { remoteStatus?: 'ACTIVE' | 'PAUSED' | 'DELETED' } | undefined)?.remoteStatus;
+      await reconcileRemotePause(deps, campaign, remoteStatus, traceId);
       const observations =
         (
           result.data as {
