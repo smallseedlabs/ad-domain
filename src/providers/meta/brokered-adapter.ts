@@ -105,6 +105,16 @@ export class CredentialedMetaAdapter implements ProviderAdapter {
     return this.delegate(r.credentials).fetchCampaignMetrics(query);
   }
 
+  async getCampaignStatus(workspaceId: string, providerCampaignId: string): Promise<'ACTIVE' | 'PAUSED' | 'DELETED' | null> {
+    const r = await this.resolve({
+      workspaceId,
+      purpose: 'metrics',
+      initiatedBy: 'system',
+    });
+    if (!r.ok) return null;
+    return this.delegate(r.credentials).getCampaignStatus(providerCampaignId);
+  }
+
   async syncAccountMapping(workspaceId: string) {
     if (this.source.kind !== 'broker') return undefined;
     const r = await this.resolve({ workspaceId, purpose: 'preflight', initiatedBy: 'system' });

@@ -532,6 +532,25 @@ export class MetaAdsAdapter implements ProviderAdapter {
     };
   }
 
+  async getCampaignStatus(providerCampaignId: string): Promise<'ACTIVE' | 'PAUSED' | 'DELETED' | null> {
+    if (!providerCampaignId) return null;
+    const res = await this.get(`${encodeURIComponent(providerCampaignId)}?fields=status,effective_status`);
+    if (res.kind === 'timeout') return null;
+    if (res.status === 404) return 'DELETED';
+    if (res.status >= 400) {
+      const msg = this.errMsg(res.body, res.status);
+      if (res.status === 400 && /does not exist|unsupported get request/i.test(msg)) return 'DELETED';
+      return null;
+    }
+    const body = (res.body ?? {}) as { status?: string; effective_status?: string };
+    const st = String(body.status ?? '').toUpperCase();
+    const eff = String(body.effective_status ?? '').toUpperCase();
+    if (st === 'DELETED' || st === 'ARCHIVED' || eff === 'DELETED' || eff === 'ARCHIVED') return 'DELETED';
+    if (st === 'PAUSED' || eff === 'PAUSED') return 'PAUSED';
+    if (st === 'ACTIVE') return 'ACTIVE';
+    return null;
+  }
+
   async fetchCampaignMetrics(query: MetricsFetchQuery): Promise<MetricsFetchOutcome> {
     const campaignId = query.providerCampaignId;
     if (!campaignId) return { kind: 'refused', code: 'missing_mapping', message: 'providerCampaignId required' };

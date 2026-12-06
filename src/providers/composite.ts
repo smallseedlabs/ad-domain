@@ -45,6 +45,15 @@ export class CompositeProviderAdapter implements ProviderAdapter {
     return this.pick(inferredPlatform).fetchCampaignMetrics(query);
   }
 
+  async getCampaignStatus(
+    workspaceId: string,
+    providerCampaignId: string,
+    platform?: AdPlatform
+  ): Promise<'ACTIVE' | 'PAUSED' | 'DELETED' | null> {
+    const adapter = this.pick(platform);
+    return adapter.getCampaignStatus ? adapter.getCampaignStatus(workspaceId, providerCampaignId, platform) : null;
+  }
+
   async resolveTargetingFor(workspaceId: string, platform: AdPlatform, targeting: AdsTargeting | undefined): Promise<TargetingResolution> {
     const adapter = this.adapters[platform];
     if (!adapter) return { ok: false, code: 'provider_unconfigured', message: `${platform} is not connected; targeting cannot be checked` };
