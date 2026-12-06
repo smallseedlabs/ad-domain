@@ -108,6 +108,15 @@ export interface ProviderAdapter {
   /** Read-only metrics pull. Must not create/pause/resume/update campaigns. */
   fetchCampaignMetrics(query: MetricsFetchQuery): Promise<MetricsFetchOutcome>;
   /**
+   * Read-only remote status check used by metrics-sync to reconcile external deletions/pauses
+   * on the ad platform back into Ads' local campaign status and budget ledger.
+   */
+  getCampaignStatus?(
+    workspaceId: string,
+    providerCampaignId: string,
+    platform?: AdPlatform
+  ): Promise<'ACTIVE' | 'PAUSED' | 'DELETED' | null>;
+  /**
    * Broker-backed adapters: the account the workspace's connection is on right now.
    * null = not connected / no account chosen (mappings are marked disconnected);
    * undefined = unknown right now (mappings are left unchanged).

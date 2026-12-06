@@ -101,6 +101,38 @@ async function syncCampaign(
   const traceId = randomUUID();
   const base = { workspaceId: campaign.workspaceId, probaCampaignId: campaign.probaCampaignId, traceId };
   try {
+    if (campaign.providerCampaignId && deps.provider.getCampaignStatus) {
+      const remoteStatus = await deps.provider
+        .getCampaignStatus(campaign.workspaceId, campaign.providerCampaignId, campaign.platform)
+        .catch(() => null);
+      if (remoteStatus === 'DELETED' || (campaign.status === 'active' && remoteStatus === 'PAUSED')) {
+        const reason = remoteStatus === 'DELETED' ? 'external_platform_deleted' : 'external_platform_paused';
+        await deps.store.withTransaction(async (tx) => {
+          await tx.updateCampaignCas(
+            campaign.workspaceId,
+            campaign.probaCampaignId,
+            campaign.version,
+            { status: 'paused', reconcile: { reason, at: deps.clock.isoNow() } }
+          );
+          await tx.enqueueAudit(
+            adsAuditEvent({
+              action: 'campaign.paused',
+              outcome: 'success',
+              traceId,
+              workspaceId: campaign.workspaceId,
+              userId: campaign.userId,
+              ...(campaign.goalId ? { goalId: campaign.goalId } : {}),
+              campaignId: campaign.probaCampaignId,
+              clock: deps.clock,
+              details: { reason, providerCampaignId: campaign.providerCampaignId, platform: campaign.platform },
+            })
+          );
+        });
+        if (remoteStatus === 'DELETED') {
+          return { ...base, outcome: 'ingested', observedDailySpend: 0 };
+        }
+      }
+    }
     const result = await executeMetricsFetch(
       deps,
       {
