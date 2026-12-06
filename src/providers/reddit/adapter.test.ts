@@ -878,9 +878,10 @@ describe('RedditAdsAdapter [injected-http]', () => {
     );
     expect(result.kind).toBe('success');
     // alreadySpent (25) + dailyBudget (10) * remainingDays (5) = 75 USD = 75_000_000 micros
+    // Below Reddit's 100_000_000 campaign spend_cap floor, cap is enforced on the ad group goal_value.
     const cmpPatch = http.calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/campaigns/cmp_reb'));
     const grpPatch = http.calls.find((c) => c.method === 'PATCH' && c.url.endsWith('/ad_groups/grp_reb'));
-    expect(JSON.parse(cmpPatch!.body ?? '{}')).toEqual({ data: { spend_cap: 75_000_000 } });
+    expect(cmpPatch).toBeUndefined();
     expect(JSON.parse(grpPatch!.body ?? '{}')).toEqual({ data: { goal_value: 75_000_000 } });
   });
 
@@ -1293,11 +1294,17 @@ describe('RedditAdsAdapter [injected-http]', () => {
         })
       );
       const campaignCalls = http.calls.filter((c) => c.url.includes('/campaigns') && c.method === 'POST');
+      const adGroupCalls = http.calls.filter((c) => c.url.includes('/ad_groups') && c.method === 'POST');
       expect(campaignCalls.length).toBeGreaterThan(0);
+      expect(adGroupCalls.length).toBeGreaterThan(0);
       campaignCalls.forEach((call) => {
         const body = JSON.parse(call.body!);
-        expect(body.data?.spend_cap).toBeDefined();
-        expect(body.data.spend_cap).toBeLessThanOrEqual(50_000_000);
+        expect(body.data?.spend_cap).toBeUndefined();
+      });
+      adGroupCalls.forEach((call) => {
+        const body = JSON.parse(call.body!);
+        expect(body.data?.goal_type).toBe('LIFETIME_SPEND');
+        expect(body.data?.goal_value).toBeLessThanOrEqual(50_000_000);
       });
     });
 
