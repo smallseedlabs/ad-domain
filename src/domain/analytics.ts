@@ -277,6 +277,7 @@ async function executeOnce(
         observations: outcome.observations,
         quarantinedRows: outcome.quarantined,
         campaignMutated: false,
+        ...(outcome.remoteStatus ? { remoteStatus: outcome.remoteStatus } : {}),
       },
     };
 

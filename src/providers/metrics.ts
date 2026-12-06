@@ -30,6 +30,7 @@ export type MetricsFetchOutcome = (
       observations: MetricObservation[];
       quarantined: QuarantinedMetricRow[];
       pages: number;
+      remoteStatus?: 'ACTIVE' | 'PAUSED' | 'DELETED';
     }
   | { kind: 'refused'; code: string; message: string }
   | { kind: 'unconfigured'; message: string }

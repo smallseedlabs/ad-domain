@@ -329,11 +329,22 @@ export class RedditAdsAdapter implements ProviderAdapter {
       timezone: query.timezone,
       fetchedAt: query.fetchedAt,
     });
+    const cfg = String(remote.data?.configured_status ?? '').toUpperCase();
+    const eff = String(remote.data?.effective_status ?? '').toUpperCase();
+    const remoteStatus: 'ACTIVE' | 'PAUSED' | 'DELETED' | undefined =
+      cfg === 'DELETED' || eff === 'DELETED'
+        ? 'DELETED'
+        : cfg === 'PAUSED' || eff === 'CAMPAIGN_PAUSED' || eff === 'PAUSED'
+          ? 'PAUSED'
+          : cfg === 'ACTIVE' || eff === 'ACTIVE'
+            ? 'ACTIVE'
+            : undefined;
     return {
       kind: 'ok',
       observations: normalized.observations,
       quarantined: normalized.quarantined,
       pages: pages.length,
+      ...(remoteStatus ? { remoteStatus } : {}),
     };
   }
 

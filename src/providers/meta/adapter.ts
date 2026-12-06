@@ -575,7 +575,15 @@ export class MetaAdsAdapter implements ProviderAdapter {
       : [];
     if (rows.length === 0) {
       // Meta Insights returns `data: []` when a live or paused campaign has 0 impressions in the queried window.
-      // Emit a verified 0-metric observation so ClickHouse and the Analytics Bot see an audited 0 sample rather than missing metrics.
+      // Emit a verified 0-metric observation clamped to a single UTC day (<= 24h) so ClickHouse's
+      // daily delta filter accepts it instead of dropping multi-day lookback spans.
+      const endMs = Date.parse(query.periodEnd);
+      const endDate = Number.isFinite(endMs) ? new Date(endMs) : new Date();
+      const utcDayStart = new Date(Date.UTC(endDate.getUTCFullYear(), endDate.getUTCMonth(), endDate.getUTCDate()));
+      const clampedStart =
+        endDate.getTime() > utcDayStart.getTime()
+          ? utcDayStart.toISOString()
+          : new Date(endDate.getTime() - 86_400_000).toISOString();
       return {
         kind: 'ok',
         observations: [
@@ -585,7 +593,7 @@ export class MetaAdsAdapter implements ProviderAdapter {
             accountId: this.accountId,
             campaignId,
             granularity: query.granularity,
-            periodStart: query.periodStart,
+            periodStart: clampedStart,
             periodEnd: query.periodEnd,
             metrics: {
               impressions: 0,
