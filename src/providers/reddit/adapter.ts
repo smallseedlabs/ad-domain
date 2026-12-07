@@ -735,21 +735,49 @@ const REDDIT_CAMPAIGN_SPEND_CAP_MIN_MICROS = 100_000_000;
       const scheduleFields = toRedditScheduleFields(adjustedSchedule);
       const startTime = scheduleFields.start_time ?? new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
       const hasLifetimeBudget = typeof lifetimeBudget === 'number';
-      const group = await this.client.createAdGroup(this.reddit.adAccountId, {
-        type: 'MANUAL',
+      const adGroupPayload = {
+        type: 'MANUAL' as const,
         name: `${command.args.name ?? 'ad-group'}`.slice(0, 200),
         campaign_id: campaignId,
         configured_status: launchStatus,
-        goal_type: hasLifetimeBudget ? 'LIFETIME_SPEND' : 'DAILY_SPEND',
+        goal_type: (hasLifetimeBudget ? 'LIFETIME_SPEND' : 'DAILY_SPEND') as 'LIFETIME_SPEND' | 'DAILY_SPEND',
         goal_value: toMicros(hasLifetimeBudget ? lifetimeBudget : dailyBudget),
-        bid_type: 'CPC',
-        bid_strategy: 'BIDLESS',
+        bid_type: 'CPC' as const,
+        bid_strategy: 'BIDLESS' as const,
         bid_value: null,
         conversion_pixel_id: pixelId,
         ...(targeting ? { targeting } : {}),
         ...scheduleFields,
         start_time: startTime,
-      });
+      };
+      let group = await this.client.createAdGroup(this.reddit.adAccountId, adGroupPayload);
+      const communities = Array.isArray(targeting?.communities)
+        ? targeting.communities.filter((c): c is string => typeof c === 'string')
+        : [];
+      const geolocations = Array.isArray(targeting?.geolocations)
+        ? targeting.geolocations.filter((g): g is string => typeof g === 'string')
+        : [];
+      if (group.kind !== 'ok' && group.kind !== 'ambiguous' && group.kind !== 'timeout' && communities.length > 0) {
+        const invalidMatch = /You cannot set invalid communities:\s*\{([^}]+)\}/i.exec(group.message);
+        if (invalidMatch) {
+          const invalid = new Set(
+            invalidMatch[1]
+              .split(',')
+              .map((s) => s.trim().replace(/^['"]|['"]$/g, '').toLowerCase())
+              .filter(Boolean)
+          );
+          const remaining = communities.filter((c) => !invalid.has(c.trim().toLowerCase()));
+          if (remaining.length > 0 || geolocations.length > 0) {
+            const retriedTargeting = { ...targeting };
+            if (remaining.length > 0) retriedTargeting.communities = remaining;
+            else delete retriedTargeting.communities;
+            group = await this.client.createAdGroup(this.reddit.adAccountId, {
+              ...adGroupPayload,
+              targeting: retriedTargeting,
+            });
+          }
+        }
+      }
       if (group.kind === 'ok') {
         adGroupId = idOf(group.data);
       } else if (group.kind === 'ambiguous' || group.kind === 'timeout') {
