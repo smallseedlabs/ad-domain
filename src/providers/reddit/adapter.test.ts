@@ -1375,5 +1375,40 @@ describe('RedditAdsAdapter [injected-http]', () => {
         expect(failureResult.learnedConstraints![0]!.value).toBe(200);
       }
     });
+
+    it('strips invalid communities reported by Reddit and retries ad group creation with remaining valid communities', async () => {
+      const http = new ScriptedHttpTransport([
+        { status: 200, body: { data: { id: FIXTURE_PROVIDER_POST_ID, allow_comments: true } } },
+        { status: 200, body: { data: [{ id: 'fi_1', is_servable: true, currency: 'USD' }] } },
+        { status: 201, body: { data: { id: 'cmp_retry', ad_account_id: ACCOUNT } } },
+        { status: 400, body: { error: { message: "targeting.communities: You cannot set invalid communities: {'operations'}." } } },
+        { status: 201, body: { data: { id: 'grp_retry' } } },
+        { status: 201, body: { data: { id: 'ad_retry' } } },
+      ]);
+      const adapter = new RedditAdsAdapter(redditConfig(), http);
+      const result = await adapter.mutate(
+        createCommand({
+          args: {
+            verb: 'ads.create_campaign',
+            name: 'Retry Communities',
+            landingPageUrl: FIXTURE_LANDING_PAGE_URL,
+            dailyBudget: 5,
+            lifetimeBudget: 25,
+            schedule: { startTime: '2026-12-01T00:00:00Z', endTime: '2026-12-08T00:00:00Z' },
+            currency: 'USD',
+            platform: 'reddit',
+            targeting: { communities: ['operations', 'sysadmin', 'ExperiencedDevs'], geolocations: ['GB'] },
+            providerAccountId: ACCOUNT,
+            providerPostId: FIXTURE_PROVIDER_POST_ID,
+            researchAcceptance: { ...FIXTURE_RESEARCH_ACCEPTANCE },
+          },
+        })
+      );
+      expect(result.kind).toBe('success');
+      const adGroupCalls = http.calls.filter((c) => c.method === 'POST' && c.url.endsWith('/ad_groups'));
+      expect(adGroupCalls).toHaveLength(2);
+      const retriedBody = JSON.parse(adGroupCalls[1]!.body ?? '{}') as { data?: { targeting?: { communities?: string[] } } };
+      expect(retriedBody.data?.targeting?.communities).toEqual(['sysadmin', 'ExperiencedDevs']);
+    });
   });
 });
